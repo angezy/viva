@@ -20,6 +20,7 @@ import {
   verifyPasswordResetCode,
 } from "../lib/apiClient";
 import { toast } from "../lib/notifications";
+import { signInReturnPath } from "../lib/signInReturnPath";
 
 const inputSx = {
   "& .MuiOutlinedInput-root": {
@@ -38,9 +39,12 @@ export default function ForgotPasswordPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [returnPath, setReturnPath] = useState(null);
   const verifyInFlightRef = useRef(false);
 
   useEffect(() => {
+    const next = signInReturnPath(new URLSearchParams(window.location.search).get("next"));
+    if (next) queueMicrotask(() => setReturnPath(next));
     try {
       const savedEmail = localStorage.getItem("signinEmail");
       if (savedEmail) queueMicrotask(() => setEmail(savedEmail));
@@ -48,6 +52,7 @@ export default function ForgotPasswordPage() {
       // Remembered email is optional.
     }
   }, []);
+  const signInHref = returnPath ? { pathname: "/signin", query: { next: returnPath } } : "/signin";
 
   const clearError = () => setError("");
 
@@ -240,13 +245,13 @@ export default function ForgotPasswordPage() {
       )}
 
       {step === "success" && (
-        <Button component={Link} href="/signin" variant="contained" size="large" fullWidth sx={{ borderRadius: 999, py: 1.25, bgcolor: "var(--color-primary)", textTransform: "none", fontWeight: 800 }}>
+        <Button component={Link} href={signInHref} variant="contained" size="large" fullWidth sx={{ borderRadius: 999, py: 1.25, bgcolor: "var(--color-primary)", textTransform: "none", fontWeight: 800 }}>
           Return to sign in
         </Button>
       )}
 
       {step !== "success" && (
-        <Button component={Link} href="/signin" sx={{ mt: 2, color: "#52606d", textTransform: "none" }}>
+        <Button component={Link} href={signInHref} sx={{ mt: 2, color: "#52606d", textTransform: "none" }}>
           Back to sign in
         </Button>
       )}

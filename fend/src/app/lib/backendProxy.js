@@ -1,3 +1,5 @@
+const CATALOG_GET_TIMEOUT_MS = 8_000;
+
 const FORWARDED_REQUEST_HEADERS = [
   "accept",
   "authorization",
@@ -51,6 +53,9 @@ export async function proxyRequest(request, upstreamPath) {
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
+  const isCatalogGet =
+    method === "GET" && upstreamPath.length === 2 && upstreamPath[0] === "api" && upstreamPath[1] === "shop";
+  const deadline = isCatalogGet ? AbortSignal.timeout(CATALOG_GET_TIMEOUT_MS) : undefined;
 
   try {
     const init = {
@@ -64,6 +69,7 @@ export async function proxyRequest(request, upstreamPath) {
       init.duplex = "half";
     }
 
+    if (deadline) init.signal = deadline;
     const upstream = await fetch(`${baseUrl}/${upstreamPath.join("/")}${requestUrl.search}`, init);
 
     const responseHeaders = new Headers();
@@ -82,6 +88,9 @@ export async function proxyRequest(request, upstreamPath) {
 
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch (error) {
+    if (deadline?.aborted && error === deadline.reason) {
+      return Response.json({ error: "The catalog service timed out." }, { status: 504 });
+    }
     console.error("Backend proxy request failed:", error);
     return Response.json({ error: "Backend service is unavailable." }, { status: 502 });
   }

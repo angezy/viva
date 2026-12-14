@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import Header from "@/app/components/Header";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import WebAssetOutlined from "@mui/icons-material/WebAssetOutlined";
+import ViewAgendaOutlined from "@mui/icons-material/ViewAgendaOutlined";
 import Footer from "@/app/components/footer";
 import Section from "@/app/components/section";
 import BlogSection from "@/app/components/blog";
@@ -12,8 +13,9 @@ import FaqPageSection from "@/app/components/FaqPageSection";
 import HelpCenterSection from "@/app/components/HelpCenterSection";
 import LegalPageSection from "@/app/components/LegalPageSection";
 import ShopPage from "@/app/shop/page";
-import { Box } from "@mui/material";
-import { DEFAULT_SITE_CHROME } from "@/app/lib/siteChrome";
+import { Box, Dialog, DialogActions, DialogContent, DialogTitle } from "@mui/material";
+import HeaderEditor from "./HeaderEditor";
+import styles from "./pageEditor.module.css";
 import PageSkeleton from "@/app/components/LoadingSkeletons";
 
 const EMPTY_PRODUCT = { title: "", price: "", image: "", alt: "" };
@@ -60,100 +62,97 @@ const EMPTY_HOW_FAQ = { question: "", answer: "" };
 const EMPTY_FAQ_ITEM = { question: "", answer: "" };
 const EMPTY_HELP_CATEGORY = { title: "", articles: [] };
 const EMPTY_HELP_FAQ = { question: "", answer: "" };
-const LEGAL_SLUGS = ["privacy-policy", "terms-conditions", "shipping-policy", "return-refund-policy"];
+const PAGES = [
+  { label: "Home", path: "/", key: "home" },
+  { label: "Blog", path: "/blog", key: "blog" },
+  { label: "Shop", path: "/shop", key: "shop" },
+  { label: "About", path: "/aboutus", key: "about" },
+  { label: "Why Weluxo", path: "/why-weluxo", key: "why-weluxo" },
+  { label: "How It Works", path: "/how-it-works", key: "how-it-works" },
+  { label: "FAQ", path: "/faq", key: "faq" },
+  { label: "Help center", path: "/help-center", key: "help-center" },
+  { label: "Privacy policy", path: "/privacy-policy", key: "legal/privacy-policy" },
+  { label: "Terms and conditions", path: "/terms-conditions", key: "legal/terms-conditions" },
+  { label: "Shipping policy", path: "/shipping-policy", key: "legal/shipping-policy" },
+  { label: "Returns and refunds", path: "/return-refund-policy", key: "legal/return-refund-policy" },
+];
+const HEADER_AND_FOOTER = { label: "Header and footer", key: "site-chrome" };
+const DOCUMENTS = [...PAGES, HEADER_AND_FOOTER];
 
 export default function PageEditor() {
-  const [content, setContent] = useState(null);
-  const [blogContent, setBlogContent] = useState(null);
-  const [aboutContent, setAboutContent] = useState(null);
-  const [whyContent, setWhyContent] = useState(null);
-  const [howContent, setHowContent] = useState(null);
-  const [faqContent, setFaqContent] = useState(null);
-  const [helpCenterContent, setHelpCenterContent] = useState(null);
-  const [legalContent, setLegalContent] = useState(null);
-  const [shopContent, setShopContent] = useState(null);
-  const [siteChromeContent, setSiteChromeContent] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingBlog, setLoadingBlog] = useState(true);
-  const [loadingAbout, setLoadingAbout] = useState(true);
-  const [loadingWhy, setLoadingWhy] = useState(true);
-  const [loadingHow, setLoadingHow] = useState(true);
-  const [loadingFaq, setLoadingFaq] = useState(true);
-  const [loadingHelpCenter, setLoadingHelpCenter] = useState(true);
-  const [loadingLegal, setLoadingLegal] = useState(true);
-  const [loadingShop, setLoadingShop] = useState(true);
-  const [loadingSiteChrome, setLoadingSiteChrome] = useState(true);
+  const [documents, setDocuments] = useState({});
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [modalOpen, setModalOpen] = useState(false);
+  const savingRef = useRef(false);
+  const [feedback, setFeedback] = useState(null);
   const [activeSection, setActiveSection] = useState(null);
+  const [view, setView] = useState("pages");
   const [previewPath, setPreviewPath] = useState("/");
 
-  useEffect(() => {
-    let mounted = true;
-    fetch("/api/dashboard/home")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setContent(data))
-      .catch(() => mounted && setError("Failed to load content"))
-      .finally(() => mounted && setLoading(false));
-
-    fetch("/api/dashboard/blog")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setBlogContent(data))
-      .catch(() => mounted && setError("Failed to load blog content"))
-      .finally(() => mounted && setLoadingBlog(false));
-    fetch("/api/dashboard/about")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setAboutContent(data))
-      .catch(() => mounted && setError("Failed to load about content"))
-      .finally(() => mounted && setLoadingAbout(false));
-    fetch("/api/dashboard/why-weluxo")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setWhyContent(data))
-      .catch(() => mounted && setError("Failed to load Why Weluxo content"))
-      .finally(() => mounted && setLoadingWhy(false));
-    fetch("/api/dashboard/how-it-works")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setHowContent(data))
-      .catch(() => mounted && setError("Failed to load How It Works content"))
-      .finally(() => mounted && setLoadingHow(false));
-    fetch("/api/dashboard/faq")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setFaqContent(data))
-      .catch(() => mounted && setError("Failed to load FAQ content"))
-      .finally(() => mounted && setLoadingFaq(false));
-    fetch("/api/dashboard/help-center")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setHelpCenterContent(data))
-      .catch(() => mounted && setError("Failed to load Help content"))
-      .finally(() => mounted && setLoadingHelpCenter(false));
-    fetch("/api/dashboard/shop")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setShopContent(data))
-      .catch(() => mounted && setError("Failed to load Shop content"))
-      .finally(() => mounted && setLoadingShop(false));
-    fetch("/api/dashboard/site-chrome")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => mounted && setSiteChromeContent(data))
-      .catch(() => mounted && setSiteChromeContent(DEFAULT_SITE_CHROME))
-      .finally(() => mounted && setLoadingSiteChrome(false));
-    Promise.all(
-      LEGAL_SLUGS.map((slug) =>
-        fetch(`/api/dashboard/legal/${slug}`).then((res) => (res.ok ? res.json() : Promise.reject()))
-      )
-    )
-      .then((pages) => mounted && setLegalContent(Object.fromEntries(LEGAL_SLUGS.map((slug, index) => [slug, pages[index]]))))
-      .catch(() => mounted && setError("Failed to load legal page content"))
-      .finally(() => mounted && setLoadingLegal(false));
-    return () => {
-      mounted = false;
-    };
+  const loadDocument = useCallback(async (key, signal) => {
+    try {
+      const response = await fetch(`/api/dashboard/${key}`, { cache: "no-store", signal });
+      if (!response.ok) throw new Error("Load failed");
+      const data = await response.json();
+      if (!data || typeof data !== "object" || Array.isArray(data) ||
+          (key === "site-chrome" && (!data.header || !data.footer))) {
+        throw new Error("Invalid content");
+      }
+      if (!signal?.aborted) {
+        setDocuments((current) => ({ ...current, [key]: { draft: data, saved: data } }));
+      }
+    } catch {
+      if (!signal?.aborted) {
+        setDocuments((current) => ({ ...current, [key]: { failed: true } }));
+      }
+    }
   }, []);
 
-  const inlinePreviewPaths = ["/", "/blog", "/shop", "/aboutus", "/why-weluxo", "/how-it-works", "/faq", "/help-center", ...LEGAL_SLUGS.map((slug) => `/${slug}`)];
-  const showInlinePreview = inlinePreviewPaths.includes(previewPath);
-  const activeLegalSlug = LEGAL_SLUGS.find((slug) => previewPath === `/${slug}`);
+  useEffect(() => {
+    const controller = new AbortController();
+    DOCUMENTS.forEach(({ key }) => loadDocument(key, controller.signal));
+    return () => controller.abort();
+  }, [loadDocument]);
+
+  function retryDocument(key) {
+    setDocuments((current) => ({ ...current, [key]: undefined }));
+    loadDocument(key);
+  }
+
+  function updateDraft(key, updater) {
+    setDocuments((current) => {
+      const document = current[key];
+      if (!document?.draft) return current;
+      return { ...current, [key]: { ...document, draft: updater(document.draft) } };
+    });
+  }
+
+  const content = documents.home?.draft;
+  const setContent = (updater) => updateDraft("home", updater);
+  const blogContent = documents.blog?.draft;
+  const setBlogContent = (updater) => updateDraft("blog", updater);
+  const aboutContent = documents.about?.draft;
+  const setAboutContent = (updater) => updateDraft("about", updater);
+  const whyContent = documents["why-weluxo"]?.draft;
+  const setWhyContent = (updater) => updateDraft("why-weluxo", updater);
+  const howContent = documents["how-it-works"]?.draft;
+  const setHowContent = (updater) => updateDraft("how-it-works", updater);
+  const faqContent = documents.faq?.draft;
+  const setFaqContent = (updater) => updateDraft("faq", updater);
+  const helpCenterContent = documents["help-center"]?.draft;
+  const setHelpCenterContent = (updater) => updateDraft("help-center", updater);
+  const shopContent = documents.shop?.draft;
+  const setShopContent = (updater) => updateDraft("shop", updater);
+  const siteChromeContent = documents["site-chrome"]?.draft;
+  const setSiteChromeContent = (updater) => updateDraft("site-chrome", updater);
+
+  const activePage = PAGES.find(({ path }) => path === previewPath);
+  const activeLegalSlug = activePage.key.startsWith("legal/") ? previewPath.slice(1) : null;
+  const modalKey = activeSection?.startsWith("blog") ? "blog" : activePage.key;
+  const modalDocument = activeSection === "footer" ? HEADER_AND_FOOTER : DOCUMENTS.find(({ key }) => key === modalKey);
+  const changedDocuments = DOCUMENTS.filter(({ key }) => {
+    const document = documents[key];
+    return document?.draft && document.draft !== document.saved;
+  });
 
   const updateField = (path, value) => {
     setContent((prev) => {
@@ -412,10 +411,8 @@ export default function PageEditor() {
   };
 
   const updateLegalField = (slug, path, value) => {
-    setLegalContent((prev) => {
-      const next = { ...(prev || {}) };
-      const page = { ...(next[slug] || {}) };
-      next[slug] = page;
+    updateDraft(`legal/${slug}`, (prev) => {
+      const page = { ...prev };
       let cursor = page;
       for (let i = 0; i < path.length - 1; i++) {
         const key = path[i];
@@ -428,15 +425,13 @@ export default function PageEditor() {
         cursor = cursor[key];
       }
       cursor[path[path.length - 1]] = value;
-      return next;
+      return page;
     });
   };
 
   const updateLegalArrayItem = (slug, path, index, value) => {
-    setLegalContent((prev) => {
-      const next = { ...(prev || {}) };
-      const page = { ...(next[slug] || {}) };
-      next[slug] = page;
+    updateDraft(`legal/${slug}`, (prev) => {
+      const page = { ...prev };
       let cursor = page;
       for (let i = 0; i < path.length - 1; i++) {
         const key = path[i];
@@ -452,7 +447,7 @@ export default function PageEditor() {
       const arr = Array.isArray(cursor[key]) ? [...cursor[key]] : [];
       arr[index] = value;
       cursor[key] = arr;
-      return next;
+      return page;
     });
   };
 
@@ -471,87 +466,58 @@ export default function PageEditor() {
     });
   };
 
-  async function handleSave() {
-    if (!content || !blogContent || !aboutContent || !whyContent || !howContent || !faqContent || !helpCenterContent || !legalContent || !shopContent || !siteChromeContent) return;
-    setSaving(true);
-    setError("");
-    setMessage("");
-    try {
-      const res = await fetch("/api/dashboard/home", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
-      });
-      const blogRes = await fetch("/api/dashboard/blog", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: blogContent }),
-      });
-      const aboutRes = await fetch("/api/dashboard/about", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: aboutContent }),
-      });
-      const whyRes = await fetch("/api/dashboard/why-weluxo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: whyContent }),
-      });
-      const howRes = await fetch("/api/dashboard/how-it-works", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: howContent }),
-      });
-      const faqRes = await fetch("/api/dashboard/faq", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: faqContent }),
-      });
-      const helpCenterRes = await fetch("/api/dashboard/help-center", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: helpCenterContent }),
-      });
-      const shopRes = await fetch("/api/dashboard/shop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: shopContent }),
-      });
-      const siteChromeRes = await fetch("/api/dashboard/site-chrome", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(siteChromeContent),
-      });
-      const legalResponses = await Promise.all(
-        LEGAL_SLUGS.map((slug) =>
-          fetch(`/api/dashboard/legal/${slug}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: legalContent[slug] }),
-          })
-        )
-      );
+  async function handleSave(onlyKey) {
+    const changes = changedDocuments.filter(({ key }) => !onlyKey || key === onlyKey);
+    if (savingRef.current || changes.length === 0) return;
 
-      if (!res.ok || !blogRes.ok || !aboutRes.ok || !whyRes.ok || !howRes.ok || !faqRes.ok || !helpCenterRes.ok || !shopRes.ok || !siteChromeRes.ok || legalResponses.some((response) => !response.ok)) throw new Error("save");
-      setMessage("Saved! Refresh preview if needed.");
-    } catch (err) {
-      setError("Save failed. Try again.");
-    } finally {
-      setSaving(false);
-    }
+    savingRef.current = true;
+    setSaving(true);
+    setFeedback(null);
+    const results = await Promise.allSettled(changes.map(async ({ key }) => {
+      const draft = documents[key].draft;
+      const response = await fetch(`/api/dashboard/${key}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(key === "site-chrome" ? draft : { content: draft }),
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null);
+        throw new Error(detail?.error || `HTTP ${response.status}`);
+      }
+      setDocuments((current) => ({
+        ...current,
+        [key]: { ...current[key], saved: draft },
+      }));
+    }));
+    const failures = results.flatMap((result, index) => result.status === "rejected"
+      ? [`${changes[index].label} (${result.reason.message})`]
+      : []);
+    setFeedback(failures.length
+      ? { error: true, text: `Could not save ${failures.join(", ")}. Unsaved changes are ready to retry.` }
+      : { text: changes.length === 1 ? `Saved ${changes[0].label.toLowerCase()}.` : "Changes saved." });
+    setSaving(false);
+    savingRef.current = false;
   }
 
-  const openModal = (key) => {
-    setActiveSection(key);
-    setModalOpen(true);
-    setMessage("");
-    setError("");
-  };
+  function openModal(section) {
+    setActiveSection(section);
+    setFeedback(null);
+  }
 
-  const closeModal = () => {
-    setModalOpen(false);
+  function closeModal() {
     setActiveSection(null);
-  };
+  }
+
+  function renderLoadState(key) {
+    if (!documents[key]?.failed) return <PageSkeleton variant="table" />;
+    const { label } = DOCUMENTS.find((entry) => entry.key === key);
+    return (
+      <div className={styles.loadError}>
+        <p role="alert">Could not load {label.toLowerCase()} content.</p>
+        <button type="button" className={styles.secondaryButton} onClick={() => retryDocument(key)}>Retry</button>
+      </div>
+    );
+  }
 
   const renderModalBody = () => {
     if (activeSection?.startsWith("howStep:")) {
@@ -584,7 +550,7 @@ export default function PageEditor() {
     }
     if (activeSection?.startsWith("legal:")) {
       const [, slug, type, indexValue] = activeSection.split(":");
-      const page = legalContent?.[slug] || {};
+      const page = documents[`legal/${slug}`]?.draft || {};
       const index = Number(indexValue);
       if (type === "hero") {
         const hero = page.hero || {};
@@ -632,41 +598,16 @@ export default function PageEditor() {
         );
       }
     }
-    if (activeSection === "siteChrome") {
-      const header = siteChromeContent?.header || {};
+    if (activeSection === "footer") {
       const footer = siteChromeContent?.footer || {};
-      const updateHeader = (field, value) => updateSiteChromeField(["header", field], value);
       const updateFooter = (field, value) => updateSiteChromeField(["footer", field], value);
       const updateFooterNested = (field, nestedField, value) => updateSiteChromeField(["footer", field, nestedField], value);
       const updateLink = (field, index, key, value) => {
         const items = Array.isArray(footer[field]) ? footer[field] : [];
         updateSiteChromeArrayItem(["footer", field], index, { ...(items[index] || {}), [key]: value });
       };
-      const updateHeaderLink = (field, index, key, value) => {
-        const items = Array.isArray(header[field]) ? header[field] : [];
-        updateSiteChromeArrayItem(["header", field], index, { ...(items[index] || {}), [key]: value });
-      };
       return (
         <>
-          <h4 style={{ margin: "4px 0 0" }}>Header announcement</h4>
-          <Input label="Shipping message" value={header.announcementShipping || ""} onChange={(v) => updateHeader("announcementShipping", v)} />
-          <Input label="Support message" value={header.announcementSupport || ""} onChange={(v) => updateHeader("announcementSupport", v)} />
-          <Input label="Announcement separator" value={header.announcementSeparator || ""} onChange={(v) => updateHeader("announcementSeparator", v)} />
-
-          <h4 style={{ margin: "12px 0 0" }}>Header navigation and cart</h4>
-          {["searchPlaceholder", "searchButtonLabel", "trackOrderLabel", "signInLabel", "accountLabel", "accountTooltip", "signInTooltip", "cartTooltip", "shopAllLabel", "trendingLabel", "categoriesLabel", "categoryHeading", "blogLabel", "aboutLabel", "helpLabel", "helpTooltip", "allProductsLabel", "myAccountLabel", "ordersLabel", "supportLabel", "signOutLabel", "helpCenterLabel", "mobileTrackOrderLabel", "cartLabel", "mobileSearchPlaceholder", "yourCartLabel", "cartReadyLabel", "cartItemLabel", "cartItemsLabel", "closeCartLabel", "emptyCartLabel", "startShoppingLabel", "quantityLabel", "quantitySeparator", "subtotalLabel", "viewCartLabel", "checkoutLabel"].map((field) => (
-            <Input key={field} label={field.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase())} value={header[field] || ""} onChange={(v) => updateHeader(field, v)} />
-          ))}
-
-          <h4 style={{ margin: "12px 0 0" }}>Header about links</h4>
-          {(header.aboutLinks || []).map((link, index) => (
-            <div key={`about-${index}`} style={{ border: "1px solid #eee", borderRadius: 8, padding: 10, background: "#fafafa" }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>About link {index + 1}</div>
-              <Input label="Label" value={link?.label || ""} onChange={(v) => updateHeaderLink("aboutLinks", index, "label", v)} />
-              <Input label="URL" value={link?.href || ""} onChange={(v) => updateHeaderLink("aboutLinks", index, "href", v)} />
-            </div>
-          ))}
-
           <h4 style={{ margin: "12px 0 0" }}>Footer brand and trust cards</h4>
           <Input label="Logo text" value={footer.logoText || ""} onChange={(v) => updateFooter("logoText", v)} />
           <Textarea label="Brand description" value={footer.brandDescription || ""} onChange={(v) => updateFooter("brandDescription", v)} />
@@ -1321,262 +1262,226 @@ export default function PageEditor() {
     }
   };
 
-  if (loading || loadingBlog || loadingAbout || loadingWhy || loadingHow || loadingFaq || loadingHelpCenter || loadingShop || loadingSiteChrome) {
-    return <PageSkeleton variant="table" />;
-  }
-
-  if (!content) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No content loaded."}</div>;
-  }
-  if (!blogContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No blog content loaded."}</div>;
-  }
-  if (!aboutContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No about content loaded."}</div>;
-  }
-  if (!whyContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No Why Weluxo content loaded."}</div>;
-  }
-  if (!howContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No How It Works content loaded."}</div>;
-  }
-  if (!faqContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No FAQ content loaded."}</div>;
-  }
-  if (!helpCenterContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No Help content loaded."}</div>;
-  }
-  if (!shopContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No Shop content loaded."}</div>;
-  }
-  if (!legalContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No legal page content loaded."}</div>;
-  }
-  if (!siteChromeContent) {
-    return <div style={{ padding: 16, color: "#b00" }}>{error || "No header and footer content loaded."}</div>;
-  }
+  const saveFeedback = feedback && (
+    <p className={feedback.error ? styles.errorText : styles.statusText} role={feedback.error ? "alert" : "status"}>
+      {feedback.text}
+    </p>
+  );
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "#0b0f1a" }}>
-      <div style={{ padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ color: "#94a3b8", fontSize: 12 }}>Preview route:</span>
-          {[
-            { label: "Home", path: "/" },
-            { label: "Blog", path: "/blog" },
-            { label: "Shop", path: "/shop" },
-            { label: "About", path: "/aboutus" },
-            { label: "Why Weluxo", path: "/why-weluxo" },
-            { label: "How It Works", path: "/how-it-works" },
-            { label: "FAQ", path: "/faq" },
-            { label: "Help", path: "/help-center" },
-            { label: "Privacy", path: "/privacy-policy" },
-            { label: "Terms", path: "/terms-conditions" },
-            { label: "Shipping", path: "/shipping-policy" },
-            { label: "Returns", path: "/return-refund-policy" },
-          ].map((item) => (
-            <button
-              key={item.path}
-              onClick={() => setPreviewPath(item.path)}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 6,
-                border: "1px solid #0a66ff",
-                background: previewPath === item.path ? "#0a66ff" : "white",
-                color: previewPath === item.path ? "white" : "#0a66ff",
-                cursor: "pointer",
-              }}
-            >
-              {item.label}
+    <div className={styles.editor}>
+      <div className={styles.toolbar}>
+        <div className={styles.toolbarHeading}>
+          <div>
+            <h1>Page editor</h1>
+            <p>Edit storefront content and preview your changes before saving.</p>
+          </div>
+          <div className={styles.saveArea}>
+            <span className={styles.draftStatus}>
+              {changedDocuments.length > 0
+                ? `${changedDocuments.length} unsaved ${changedDocuments.length === 1 ? "document" : "documents"}`
+                : "No unsaved changes"}
+            </span>
+            <button type="button" className={styles.primaryButton} onClick={() => handleSave()} disabled={saving || !changedDocuments.length}>
+              {saving ? "Saving…" : "Save changes"}
             </button>
-          ))}
-          <button
-            onClick={() => openModal("siteChrome")}
-            style={{
-              padding: "6px 10px",
-              borderRadius: 6,
-              border: "1px solid #0a8a5b",
-              background: "#0a8a5b",
-              color: "white",
-              cursor: "pointer",
-            }}
-          >
-            Edit header & footer
-          </button>
-          <span style={{ color: "#64748b", fontSize: 12 }}>Page copy and global site text are editable here.</span>
-        </div>
-        {message && <span style={{ color: "#0a8", alignSelf: "center" }}>{message}</span>}
-        {error && <span style={{ color: "#c00", alignSelf: "center" }}>{error}</span>}
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          style={{
-            padding: "8px 14px",
-            borderRadius: 6,
-            border: "1px solid #0a66ff",
-            background: saving ? "#dbeafe" : "#0a66ff",
-            color: "white",
-            cursor: saving ? "default" : "pointer",
-          }}
-        >
-          {saving ? "Saving..." : "Save changes"}
-        </button>
-      </div>
-
-      <div style={{ flex: 1, overflow: "auto" }}>
-        <Header initialChrome={siteChromeContent} disableNav />
-        {!showInlinePreview && <iframe title="Preview" src={previewPath} style={{ width: "100%", height: "60vh", border: 0, background: "white" }} />}
-        {showInlinePreview && previewPath === "/" && (
-          <>
-            <Section
-              initialContent={content}
-              onEdit={{
-                banner: () => openModal("banner"),
-                hero1: () => openModal("hero1"),
-                hero2: () => openModal("hero2"),
-                training: () => openModal("training"),
-                products: () => openModal("products"),
-                actionShots: () => openModal("actionShots"),
-                welcome: () => openModal("welcome"),
-                reviews: () => openModal("reviews"),
-                features: () => openModal("features"),
-                menus: () => openModal("menus"),
-              }}
-            />
-            <Box sx={{ my: 4 }}>
-              <BlogSection
-                initialContent={blogContent}
-                onEdit={{
-                  hero: () => openModal("blogHero"),
-                  posts: () => openModal("blogPosts"),
-                }}
-              />
-            </Box>
-          </>
-        )}
-        {showInlinePreview && previewPath === "/blog" && (
-          <Box sx={{ my: 4 }}>
-            <BlogSection
-              initialContent={blogContent}
-              onEdit={{
-                hero: () => openModal("blogHero"),
-                posts: () => openModal("blogPosts"),
-              }}
-            />
-          </Box>
-        )}
-        {showInlinePreview && previewPath === "/shop" && (
-          <ShopPage
-            initialContent={shopContent}
-            editable
-            onEdit={{
-              hero: () => openModal("shopHero"),
-              catalog: () => openModal("shopCatalog"),
-            }}
-          />
-        )}
-        {showInlinePreview && previewPath === "/aboutus" && (
-          <Box sx={{ my: 4 }}>
-            <AboutSection
-              initialContent={aboutContent}
-              onEdit={{
-                hero: () => openModal("aboutHero"),
-                mission: () => openModal("aboutMission"),
-                values: () => openModal("aboutValues"),
-                approach: () => openModal("aboutApproach"),
-                team: () => openModal("aboutTeam"),
-                story: () => openModal("aboutStory"),
-                contactCta: () => openModal("aboutContactCta"),
-              }}
-            />
-          </Box>
-        )}
-        {showInlinePreview && previewPath === "/why-weluxo" && (
-          <WhyWeluxoSection
-            initialContent={whyContent}
-            editable
-            onEdit={{
-              hero: () => openModal("whyHero"),
-              curatedProducts: () => openModal("whyCurated"),
-              smartShopping: () => openModal("whyShopping"),
-              globalShipping: () => openModal("whyShipping"),
-              customerSupport: () => openModal("whySupport"),
-              qualityFocus: () => openModal("whyQuality"),
-              secureShopping: () => openModal("whySecure"),
-              promise: () => openModal("whyPromise"),
-              finalCta: () => openModal("whyCta"),
-            }}
-          />
-        )}
-        {showInlinePreview && previewPath === "/how-it-works" && (
-          <HowItWorksSection
-            initialContent={howContent}
-            editable
-            onEdit={{
-              hero: () => openModal("howHero"),
-              processOverview: () => openModal("howProcess"),
-              step: (index) => openModal(`howStep:${index}`),
-              support: () => openModal("howSupport"),
-              way: () => openModal("howWay"),
-              faq: () => openModal("howFaq"),
-              finalCta: () => openModal("howCta"),
-            }}
-          />
-        )}
-        {showInlinePreview && previewPath === "/faq" && (
-          <FaqPageSection
-            initialContent={faqContent}
-            editable
-            onEdit={{
-              hero: () => openModal("faqHero"),
-              faq: () => openModal("faqQuestions"),
-              support: () => openModal("faqSupport"),
-            }}
-          />
-        )}
-        {showInlinePreview && previewPath === "/help-center" && (
-          <HelpCenterSection
-            initialContent={helpCenterContent}
-            editable
-            onEdit={{
-              hero: () => openModal("helpHero"),
-              categories: () => openModal("helpCategories"),
-              contactSupport: () => openModal("helpContact"),
-              faq: () => openModal("helpFaq"),
-            }}
-          />
-        )}
-        {showInlinePreview && activeLegalSlug && (
-          <LegalPageSection
-            pageSlug={activeLegalSlug}
-            initialContent={legalContent[activeLegalSlug]}
-            editable
-            onEdit={{
-              hero: () => openModal(`legal:${activeLegalSlug}:hero`),
-              section: (index) => openModal(`legal:${activeLegalSlug}:section:${index}`),
-              faq: () => openModal(`legal:${activeLegalSlug}:faq`),
-            }}
-          />
-        )}
-        <Footer initialChrome={siteChromeContent} />
-      </div>
-
-      {modalOpen && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2000 }}>
-          <div style={{ width: 800, maxWidth: "95%", maxHeight: "90vh", overflow: "auto", background: "white", borderRadius: 10, padding: 16, boxShadow: "0 12px 40px rgba(0,0,0,0.25)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <h3 style={{ margin: 0, textTransform: "capitalize" }}>{activeSection}</h3>
-              <button onClick={closeModal} style={{ border: "1px solid #ddd", borderRadius: 6, background: "white", padding: "6px 10px", cursor: "pointer" }}>Close</button>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>{renderModalBody()}</div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-              <button onClick={closeModal} style={{ padding: "8px 12px", borderRadius: 6, border: "1px solid #ccc", background: "white" }} disabled={saving}>Cancel</button>
-              <button onClick={handleSave} disabled={saving} style={{ padding: "8px 12px", borderRadius: 6, border: "0", background: "#0a66ff", color: "white" }}>
-                {saving ? "Saving..." : "Save changes"}
-              </button>
-            </div>
           </div>
         </div>
+        <div className={styles.toolbarControls}>
+          <div className={styles.segmented} role="group" aria-label="Editor view">
+            <button type="button" aria-pressed={view === "pages"} onClick={() => setView("pages")}>
+              <ViewAgendaOutlined fontSize="small" /> Pages
+            </button>
+            <button type="button" aria-pressed={view === "header"} onClick={() => setView("header")}>
+              <WebAssetOutlined fontSize="small" /> Header
+            </button>
+          </div>
+          {view === "pages" && (
+            <div className={styles.pageControls}>
+              <label className={styles.selectLabel}>
+                Preview page
+                <select value={previewPath} onChange={(event) => setPreviewPath(event.target.value)}>
+                  {PAGES.map(({ label, path }) => <option key={path} value={path}>{label}</option>)}
+                </select>
+              </label>
+              <button type="button" className={styles.secondaryButton} disabled={!siteChromeContent} onClick={() => openModal("footer")}>
+                Edit footer
+              </button>
+            </div>
+          )}
+        </div>
+        {!activeSection && saveFeedback}
+      </div>
+
+      {view === "header" ? (
+        siteChromeContent ? (
+          <HeaderEditor chrome={siteChromeContent} onChange={(field, value) => updateSiteChromeField(["header", field], value)} />
+        ) : renderLoadState("site-chrome")
+      ) : (
+        <div className={styles.pagePreview} aria-label={`${activePage.label} page preview`}>
+          {!documents[activePage.key]?.draft ? renderLoadState(activePage.key) : (
+            <>
+              {previewPath === "/" && (
+                <>
+                  <Section
+                    initialContent={content}
+                    onEdit={{
+                      banner: () => openModal("banner"),
+                      hero1: () => openModal("hero1"),
+                      hero2: () => openModal("hero2"),
+                      training: () => openModal("training"),
+                      products: () => openModal("products"),
+                      actionShots: () => openModal("actionShots"),
+                      welcome: () => openModal("welcome"),
+                      reviews: () => openModal("reviews"),
+                      features: () => openModal("features"),
+                      menus: () => openModal("menus"),
+                    }}
+                  />
+                  {blogContent ? (
+                    <Box sx={{ my: 4 }}>
+                      <BlogSection
+                        initialContent={blogContent}
+                        onEdit={{
+                          hero: () => openModal("blogHero"),
+                          posts: () => openModal("blogPosts"),
+                        }}
+                      />
+                    </Box>
+                  ) : renderLoadState("blog")}
+                </>
+              )}
+              {previewPath === "/blog" && (
+                <Box sx={{ my: 4 }}>
+                  <BlogSection
+                    initialContent={blogContent}
+                    onEdit={{
+                      hero: () => openModal("blogHero"),
+                      posts: () => openModal("blogPosts"),
+                    }}
+                  />
+                </Box>
+              )}
+              {previewPath === "/shop" && (
+                <ShopPage
+                  initialContent={shopContent}
+                  editable
+                  onEdit={{
+                    hero: () => openModal("shopHero"),
+                    catalog: () => openModal("shopCatalog"),
+                  }}
+                />
+              )}
+              {previewPath === "/aboutus" && (
+                <Box sx={{ my: 4 }}>
+                  <AboutSection
+                    initialContent={aboutContent}
+                    onEdit={{
+                      hero: () => openModal("aboutHero"),
+                      mission: () => openModal("aboutMission"),
+                      values: () => openModal("aboutValues"),
+                      approach: () => openModal("aboutApproach"),
+                      team: () => openModal("aboutTeam"),
+                      story: () => openModal("aboutStory"),
+                      contactCta: () => openModal("aboutContactCta"),
+                    }}
+                  />
+                </Box>
+              )}
+              {previewPath === "/why-weluxo" && (
+                <WhyWeluxoSection
+                  initialContent={whyContent}
+                  editable
+                  onEdit={{
+                    hero: () => openModal("whyHero"),
+                    curatedProducts: () => openModal("whyCurated"),
+                    smartShopping: () => openModal("whyShopping"),
+                    globalShipping: () => openModal("whyShipping"),
+                    customerSupport: () => openModal("whySupport"),
+                    qualityFocus: () => openModal("whyQuality"),
+                    secureShopping: () => openModal("whySecure"),
+                    promise: () => openModal("whyPromise"),
+                    finalCta: () => openModal("whyCta"),
+                  }}
+                />
+              )}
+              {previewPath === "/how-it-works" && (
+                <HowItWorksSection
+                  initialContent={howContent}
+                  editable
+                  onEdit={{
+                    hero: () => openModal("howHero"),
+                    processOverview: () => openModal("howProcess"),
+                    step: (index) => openModal(`howStep:${index}`),
+                    support: () => openModal("howSupport"),
+                    way: () => openModal("howWay"),
+                    faq: () => openModal("howFaq"),
+                    finalCta: () => openModal("howCta"),
+                  }}
+                />
+              )}
+              {previewPath === "/faq" && (
+                <FaqPageSection
+                  initialContent={faqContent}
+                  editable
+                  onEdit={{
+                    hero: () => openModal("faqHero"),
+                    faq: () => openModal("faqQuestions"),
+                    support: () => openModal("faqSupport"),
+                  }}
+                />
+              )}
+              {previewPath === "/help-center" && (
+                <HelpCenterSection
+                  initialContent={helpCenterContent}
+                  editable
+                  onEdit={{
+                    hero: () => openModal("helpHero"),
+                    categories: () => openModal("helpCategories"),
+                    contactSupport: () => openModal("helpContact"),
+                    faq: () => openModal("helpFaq"),
+                  }}
+                />
+              )}
+              {activeLegalSlug && (
+                <LegalPageSection
+                  pageSlug={activeLegalSlug}
+                  initialContent={documents[activePage.key].draft}
+                  editable
+                  onEdit={{
+                    hero: () => openModal(`legal:${activeLegalSlug}:hero`),
+                    section: (index) => openModal(`legal:${activeLegalSlug}:section:${index}`),
+                    faq: () => openModal(`legal:${activeLegalSlug}:faq`),
+                  }}
+                />
+              )}
+            </>
+          )}
+          {siteChromeContent && <Footer initialChrome={siteChromeContent} />}
+        </div>
+      )}
+
+      {activeSection && (
+        <Dialog open onClose={closeModal} fullWidth maxWidth="md" aria-labelledby="page-editor-dialog-title">
+          <DialogTitle id="page-editor-dialog-title">
+            {activeSection === "footer" ? "Edit storefront footer" : `Edit ${modalDocument.label.toLowerCase()} content`}
+          </DialogTitle>
+          <DialogContent dividers>
+            <div className={styles.dialogFields}>{renderModalBody()}</div>
+            {saveFeedback}
+          </DialogContent>
+          <DialogActions>
+            <button type="button" className={styles.secondaryButton} onClick={closeModal}>Close</button>
+            <button
+              type="button"
+              className={styles.primaryButton}
+              onClick={() => handleSave(modalDocument.key)}
+              disabled={saving || !changedDocuments.some(({ key }) => key === modalDocument.key)}
+            >
+              {saving ? "Saving…" : "Save changes"}
+            </button>
+          </DialogActions>
+        </Dialog>
       )}
     </div>
   );

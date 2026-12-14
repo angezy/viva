@@ -2,6 +2,8 @@
 
 Viva is a full-stack web application built with a Next.js frontend and an Express/GraphQL backend. It includes e-commerce features, user authentication, an admin dashboard, blog/content management, and order-related workflows.
 
+Use the [project knowledge index](docs/ai/INDEX.md) to find current implementation paths, domain guidance, and verification commands.
+
 ## Features
 
 - Modern storefront UI with product browsing and cart experience
@@ -38,7 +40,7 @@ Viva is a full-stack web application built with a Next.js frontend and an Expres
 
 Make sure you have the following installed:
 
-- Node.js (v18 or newer recommended)
+- Node.js 20.9 or later for the locked Next.js and Apollo Server versions
 - npm
 - Access to an MSSQL database
 
@@ -97,6 +99,8 @@ FRONTEND_URL=http://localhost:3000
 Use `https://your-domain/api/auth/google/callback` and the matching frontend origin in production. The Google client secret must remain in the backend environment only.
 
 ## Database Design
+
+The schema summaries below cover legacy objects. See [persistence](docs/persistence.md) for the migration-backed schema and current data ownership.
 
 ### Overview
 

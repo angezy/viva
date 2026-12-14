@@ -3,13 +3,16 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import Image from "next/image";
 import { loginRequest, fetchSession } from "../lib/apiClient";
 import { toast } from "../lib/notifications";
+import { signInReturnPath } from "../lib/signInReturnPath";
 
 const googleSignInMessages = {
-  google_cancelled: "Google sign-in was cancelled.",
+  google_cancelled: "Google sign-in was cancelled or declined.",
   google_invalid_state: "Google sign-in expired. Please try again.",
   google_admin_not_allowed: "Administrator accounts must use the admin sign-in page.",
+  google_link_required: "To connect Google to your Viva account, sign in with your Viva password. If you’ve never set a Viva password, reset it first and start Google sign-in again.",
   google_unavailable: "Google sign-in is currently unavailable.",
   google_signin_failed: "We could not sign you in with Google. Please try again.",
 };
@@ -19,25 +22,32 @@ export default function SignInPage() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [linkGoogle, setLinkGoogle] = useState(false);
+  const [returnPath, setReturnPath] = useState(null);
   const router = useRouter();
 
   useEffect(() => {
     try {
       const s = localStorage.getItem('signinEmail')
       if (s) queueMicrotask(() => setEmail(s))
-    } catch (e) {}
+    } catch {}
 
-    const googleError = new URLSearchParams(window.location.search).get("error");
-    if (googleError) {
-      queueMicrotask(() => setError(googleSignInMessages[googleError] || googleSignInMessages.google_signin_failed));
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
+    const query = new URLSearchParams(window.location.search);
+    const googleError = query.get("error");
+    queueMicrotask(() => {
+      setReturnPath(signInReturnPath(query.get("next")));
+      if (!googleError) return;
+      setLinkGoogle(googleError === "google_link_required");
+      setError(Object.hasOwn(googleSignInMessages, googleError) ? googleSignInMessages[googleError] : googleSignInMessages.google_signin_failed);
+    });
   }, [])
 
   function handleGoogleSignIn() {
     setError('');
-    setLoading(true);
-    router.push('/api/auth/google');
+    const url = new URL("/api/auth/google", window.location.origin);
+    if (returnPath) url.searchParams.set("next", returnPath);
+    // The OAuth endpoint redirects the browser to Google.
+    window.location.assign(url.href);
   }
 
   async function handleSubmit(e) {
@@ -45,17 +55,16 @@ export default function SignInPage() {
     setError('')
     setLoading(true)
     try {
-      await loginRequest(email, password, "user");
-      try { localStorage.setItem('signinEmail', email) } catch (e) {}
+      await loginRequest(email, password, "user", { linkGoogle });
+      try { localStorage.setItem('signinEmail', email) } catch {}
       const session = await fetchSession();
       window.dispatchEvent(new CustomEvent("weluxo:session-updated", { detail: session?.user || null }));
       toast.success('Logged in!', { description: 'Redirecting to your panel...', duration: 700 });
-      const next = new URLSearchParams(window.location.search).get("next");
-      const destination = next && next.startsWith("/") ? next : "/account";
+      const destination = returnPath || "/account";
       setTimeout(() => router.push(destination), 700);
     } catch (err) {
-      setError(err.message || 'Network error')
-      toast.error('Network error', { description: err.message || 'Something went wrong' })
+      setError(err.message || 'Unable to sign in')
+      toast.error('Unable to sign in', { description: err.message || 'Something went wrong' })
     } finally {
       setLoading(false)
     }
@@ -72,22 +81,16 @@ export default function SignInPage() {
           onClick={handleGoogleSignIn}
           disabled={loading}
           style={{
-            width: '100%',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            padding: '10px 16px',
-            borderRadius: 8,
-            border: '1px solid #cbd5e1',
-            background: '#ffffff',
-            color: '#1e293b',
-            fontWeight: 700,
+            marginInline: 'auto',
+            padding: 0,
+            borderRadius: 4,
+            border: 0,
+            background: 'transparent',
             cursor: loading ? 'default' : 'pointer',
           }}
         >
-          <span aria-hidden="true" style={{ color: '#4285F4', fontSize: 18, fontWeight: 800 }}>G</span>
-          Continue with Google
+          <Image src="/google-sign-in.png" width={180} height={40} alt="Sign in with Google" unoptimized />
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '18px 0', color: '#94a3b8', fontSize: 12 }}>
@@ -96,6 +99,11 @@ export default function SignInPage() {
           <span style={{ height: 1, flex: 1, background: '#e2e8f0' }} />
         </div>
 
+        {error && (
+          <div id="signin-error" role="alert" style={{ color: '#b91c1c', background: '#fff1f2', padding: 10, borderRadius: 8, border: '1px solid #fecaca', marginBottom: 12 }}>
+            {error}
+          </div>
+        )}
         <form onSubmit={handleSubmit} aria-describedby={error ? 'signin-error' : undefined}>
           <div style={{ display: 'grid', gap: 12 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -125,16 +133,10 @@ export default function SignInPage() {
             </label>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: -4 }}>
-              <Link href="/forgot-password" style={{ color: 'var(--color-primary)', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}>
+              <Link href={returnPath ? { pathname: "/forgot-password", query: { next: returnPath } } : "/forgot-password"} style={{ color: 'var(--color-primary)', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}>
                 Forgot password?
               </Link>
             </div>
-
-            {error && (
-              <div id="signin-error" role="alert" style={{ color: '#b91c1c', background: '#fff1f2', padding: 10, borderRadius: 8, border: '1px solid #fecaca' }}>
-                {error}
-              </div>
-            )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
               <button
@@ -150,12 +152,16 @@ export default function SignInPage() {
                   minWidth: 120,
                 }}
               >
-                {loading ? 'Signing in...' : 'Sign in'}
+                {loading ? 'Signing in...' : linkGoogle ? 'Connect Google and sign in' : 'Sign in'}
               </button>
 
               <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" onClick={() => { setEmail(''); setPassword(''); setError('') }} style={{ background: 'transparent', border: 'none', color: '#475569', cursor: 'pointer' }}>
-                  Clear
+                <button type="button" disabled={loading} onClick={() => {
+                  if (linkGoogle) setLinkGoogle(false);
+                  else { setEmail(''); setPassword(''); }
+                  setError('');
+                }} style={{ background: 'transparent', border: 'none', color: '#475569', cursor: 'pointer' }}>
+                  {linkGoogle ? 'Use email only' : 'Clear'}
                 </button>
                 <button type="button" onClick={() => router.push('/signup')} style={{ background: 'transparent', border: 'none', color: 'var(--color-primary)', cursor: 'pointer' }}>
                   Create account

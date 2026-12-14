@@ -159,7 +159,7 @@ export default function CouponsPage() {
             <TextField fullWidth label="Coupon code" value={form.code} onChange={(event) => updateForm("code", event.target.value)} placeholder="SUMMER20" inputProps={{ maxLength: 64, spellCheck: false }} helperText="3-64 letters, numbers, hyphens, or underscores" />
             <TextField fullWidth label="Discount percentage" type="number" value={form.discountPercent} onChange={(event) => updateForm("discountPercent", event.target.value)} inputProps={{ min: 0.01, max: 100, step: 0.01 }} InputProps={{ endAdornment: <Typography sx={{ color: "#64748b" }}>%</Typography> }} />
             <TextField fullWidth label="Expires" type="datetime-local" value={form.expiresAt} onChange={(event) => updateForm("expiresAt", event.target.value)} InputLabelProps={{ shrink: true }} helperText="Customers cannot use the code after this time" />
-            <Button type="submit" variant="contained" disabled={saving} startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <AddOutlinedIcon />} sx={{ minWidth: 150, minHeight: 56, borderRadius: 2, fontWeight: 800 }}>{saving ? "Saving..." : "Create coupon"}</Button>
+            <Button type="submit" variant="contained" disabled={saving} startIcon={<AddOutlinedIcon />} sx={{ minWidth: 150, minHeight: 56, borderRadius: 2, fontWeight: 800 }}>{saving ? "Saving..." : "Create coupon"}</Button>
           </Stack>
         </CardContent>
       </Card>

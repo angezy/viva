@@ -2,7 +2,7 @@ import InfoPage from "../components/InfoPage";
 import { getSitePageMetadata } from "../lib/siteSettingsServer";
 
 export async function generateMetadata() {
-  return getSitePageMetadata({ title: "Order Confirmation", description: "Find your order confirmation, tracking, and invoice links.", path: "/order-confirmation" });
+  return getSitePageMetadata({ title: "Order Confirmation", description: "Find your order confirmation, tracking, and invoice links.", path: "/order-confirmation", robots: { index: false, follow: true } });
 }
 
 export default function OrderConfirmationPage() {

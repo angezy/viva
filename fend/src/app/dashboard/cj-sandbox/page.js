@@ -123,7 +123,7 @@ export default function CjSandboxPage() {
           <Typography variant="h5" sx={{ fontWeight: 800 }}>CJ sandbox test panel</Typography>
           <Typography variant="body2" color="text.secondary">Admin-only controls for test orders. These controls cannot run unless CJ sandbox mode is enabled.</Typography>
         </Box>
-        <Button variant="outlined" onClick={refresh} disabled={refreshDisabled} data-button-loading-managed="true">Refresh orders</Button>
+        <Button variant="outlined" onClick={refresh} disabled={refreshDisabled}>Refresh orders</Button>
       </Stack>
 
       <Alert severity="warning" sx={{ mb: 3 }}>
@@ -173,8 +173,8 @@ export default function CjSandboxPage() {
               {selected.cjOrderId && <Box>
                 <Typography variant="subtitle2" sx={{ mb: 1 }}>1. CJ sandbox simulation</Typography>
                 <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                  <Button variant="contained" onClick={() => runAction("/simulate-payment")} disabled={unavailable || !paymentNeeded} data-button-loading-managed="true">Simulate CJ payment</Button>
-                  {CJ_STATUS_ACTIONS.map((action) => <Button key={action.targetStatus} color={action.danger ? "error" : "primary"} variant="outlined" data-button-loading-managed="true" onClick={() => {
+                  <Button variant="contained" onClick={() => runAction("/simulate-payment")} disabled={unavailable || !paymentNeeded}>Simulate CJ payment</Button>
+                  {CJ_STATUS_ACTIONS.map((action) => <Button key={action.targetStatus} color={action.danger ? "error" : "primary"} variant="outlined" onClick={() => {
                     if (action.danger && !window.confirm("Close this sandbox order? This cannot be reversed in CJ.")) return;
                     runAction("/status", { targetStatus: action.targetStatus });
                   }} disabled={unavailable || !statusActionAllowed(action.targetStatus)}>{action.label}</Button>)}
@@ -185,7 +185,7 @@ export default function CjSandboxPage() {
                 <Typography variant="subtitle2" sx={{ mb: 1 }}>2. Fake tracking number</Typography>
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
                   <TextField label="Sandbox tracking number" value={trackingNumber} onChange={(event) => setTrackingNumber(event.target.value)} placeholder="SBX-TRACK-001" inputProps={{ maxLength: 64 }} disabled={unavailable || !paidSandboxOrder} fullWidth />
-                  <Button variant="outlined" disabled={unavailable || !paidSandboxOrder || !trackingNumber.trim()} data-button-loading-managed="true" onClick={() => runAction("/tracking-number", { trackingNumber: trackingNumber.trim() })}>Save tracking</Button>
+                  <Button variant="outlined" disabled={unavailable || !paidSandboxOrder || !trackingNumber.trim()} onClick={() => runAction("/tracking-number", { trackingNumber: trackingNumber.trim() })}>Save tracking</Button>
                 </Stack>
               </Box>}
 
@@ -193,7 +193,7 @@ export default function CjSandboxPage() {
                 <Typography variant="subtitle2" sx={{ mb: 1 }}>3. Storefront delivery-stage preview</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>Use these local sandbox previews to verify the exact customer tracking UI stages. They do not call a real carrier.</Typography>
                 <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                  {STOREFRONT_STAGES.map((stage) => <Button key={stage} variant="outlined" onClick={() => runAction("/stage-preview", { stage })} disabled={unavailable} data-button-loading-managed="true">{stage}</Button>)}
+                  {STOREFRONT_STAGES.map((stage) => <Button key={stage} variant="outlined" onClick={() => runAction("/stage-preview", { stage })} disabled={unavailable}>{stage}</Button>)}
                 </Stack>
               </Box>}
             </Stack>

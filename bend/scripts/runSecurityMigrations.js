@@ -9,6 +9,7 @@ const migrationDirectory = path.join(root, "database", "migrations");
 const migrations = fs.readdirSync(migrationDirectory).filter((name) => /^\d{3}_.+\.sql$/.test(name)).sort();
 const expectedObjects = [
   "Security.AuthSessions",
+  "Security.GoogleIdentities",
   "Security.RateLimitBuckets",
   "Security.UploadObjects",
   "Commerce.DurableCartStates",

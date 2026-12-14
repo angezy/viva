@@ -12,11 +12,11 @@ async function parseJsonSafe(res) {
   }
 }
 
-export async function loginRequest(email, password, expectedRole) {
+export async function loginRequest(email, password, expectedRole, { linkGoogle } = {}) {
   const res = await fetch(`${API_BASE}/api/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password, expectedRole }),
+    body: JSON.stringify({ email, password, expectedRole, linkGoogle }),
     credentials: "include",
   });
   const data = await parseJsonSafe(res);

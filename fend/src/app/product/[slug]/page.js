@@ -11,10 +11,10 @@ import {
   Card,
   CardContent,
   Chip,
-  CircularProgress,
   Container,
   Divider,
   Grid,
+  IconButton,
   MenuItem,
   Radio,
   RadioGroup,
@@ -39,16 +39,28 @@ import {
   ShareRounded,
   StarBorderRounded,
   StarRounded,
-  ZoomInRounded,
 } from "@mui/icons-material";
 import { addToCart, estimateCartShipping, fetchSavedProducts, removeSavedProduct, saveProduct } from "../../lib/apiClient";
 import { readCheckoutState, updateCheckoutState } from "../../checkout/components/checkoutState";
+import { showCartAddedToast } from "../../components/CartAddedToast";
 import { hideSupplierBranding } from "../../lib/customerFacingText";
 import { toast } from "../../lib/notifications";
 import { rememberProduct } from "../../lib/recentProducts";
+import ProductGallery, { ProductGallerySkeleton, ProductPhoto } from "./ProductGallery";
 
-const FALLBACK_IMAGE =
-  "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=1200&q=80";
+const galleryColumnSx = {
+  // The fixed desktop header takes 163px, with a gap below it.
+  "--product-gallery-sticky-top": "177px",
+  position: { md: "sticky" },
+  top: { md: "var(--product-gallery-sticky-top)" },
+};
+
+const galleryActionSx = {
+  width: 44,
+  height: 44,
+  border: "1px solid var(--color-border)",
+  "&.Mui-focusVisible": { outline: "2px solid var(--color-primary)", outlineOffset: -2 },
+};
 
 function slugify(value) {
   return String(value || "")
@@ -75,11 +87,30 @@ function getProductSlug(product) {
 }
 
 function getImageValue(value) {
-  if (typeof value === "string") return value.trim();
-  if (value && typeof value === "object") {
-    return String(value.url || value.imageUrl || value.src || value.path || "").trim();
-  }
-  return "";
+  const raw = typeof value === "string" ? value : value?.url || value?.imageUrl || value?.src || value?.path;
+  const image = typeof raw === "string" ? raw.trim() : "";
+  return image.startsWith("uploads/") ? `/${image}` : image;
+}
+
+function normalizeProductVariants(value) {
+  const list = Array.isArray(value) ? value : [];
+  return [...new Map(list.map((variant, index) => {
+    if (!variant || typeof variant !== "object") return null;
+    const image = getImageValue(variant.image || variant.imageUrl || variant.variantImage || variant.variantImageUrl);
+    const id = String(variant.id ?? variant.vid ?? variant.variantId ?? variant.sku ?? index).trim();
+    const sku = String(variant.sku ?? variant.variantSku ?? variant.productSku ?? id).trim();
+    const name = String(variant.name ?? variant.title ?? variant.variantName ?? variant.variantNameEn ?? sku ?? `Variant ${index + 1}`).trim();
+    const numericPrice = Number(variant.price ?? variant.salePrice ?? variant.shopPrice);
+    const numericStock = Number(variant.stock ?? variant.quantity ?? variant.inventory);
+    return [id || sku || String(index), {
+      id: id || sku || String(index),
+      sku,
+      name,
+      image,
+      price: Number.isFinite(numericPrice) ? numericPrice : null,
+      stock: Number.isFinite(numericStock) ? numericStock : null,
+    }];
+  }).filter(Boolean))].map(([, variant]) => variant);
 }
 
 function formatMoney(value, currency = "USD") {
@@ -157,7 +188,7 @@ function ProductReviewList({ reviews, emptyMessage, heading }) {
             {review.text && <Typography sx={{ mt: 1.15, color: "var(--color-text-secondary)", lineHeight: 1.75, whiteSpace: "pre-line" }}>{review.text}</Typography>}
             {review.images.length > 0 && (
               <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mt: 1.5 }}>
-                {review.images.map((image, index) => <Box key={`${review.id}-${image}`} component="img" src={image} alt={`Review photo ${index + 1}`} sx={{ width: 76, height: 76, borderRadius: 1.5, border: "1px solid var(--color-border)", objectFit: "cover" }} />)}
+                {review.images.map((image, index) => <Box key={`${review.id}-${image}`} component="img" src={image} alt={`Review photo ${index + 1}`} loading="lazy" sx={{ width: 76, height: 76, borderRadius: 1.5, border: "1px solid var(--color-border)", objectFit: "cover" }} />)}
               </Stack>
             )}
           </Box>
@@ -171,17 +202,18 @@ function normalizeProduct(product = {}) {
   const title = hideSupplierBranding(product.name || product.Name || product.title, "Untitled product");
   const rawImages = Array.isArray(product.images) ? product.images : [];
   const images = [
-    ...rawImages,
     product.img,
     product.Img,
     product.IMG,
     product.image,
     product.imageUrl,
     product.imageURL,
+    ...rawImages,
   ]
     .map(getImageValue)
     .filter(Boolean);
   const uniqueImages = [...new Set(images)];
+  const variants = normalizeProductVariants(product.variants || product.Variants);
   const rawPrice = product.price ?? product.Price ?? 0;
   const rawCompareAtPrice = product.compareAtPrice ?? product.CompareAtPrice ?? product.originalPrice ?? product.OriginalPrice;
   const rawStock = product.stock ?? product.Stock ?? product.quantity ?? product.Quantity;
@@ -208,7 +240,8 @@ function normalizeProduct(product = {}) {
     isTrending: Boolean(product.isTrending ?? product.IsTrending ?? product.trending ?? product.Trending),
     alt: hideSupplierBranding(product.alt || product.Alt, title),
     address: product.address || product.Address || "",
-    images: uniqueImages.length ? uniqueImages : [FALLBACK_IMAGE],
+    images: uniqueImages,
+    variants,
     isCjProduct: Boolean(product.isCjProduct ?? product.IsCjProduct ?? product.cjPid ?? product.CjPid),
     buyerReviews,
     buyerReviewTotal: Number.isFinite(reportedBuyerReviewTotal) ? Math.max(buyerReviews.length, reportedBuyerReviewTotal) : buyerReviews.length,
@@ -228,27 +261,13 @@ function ProductLoading() {
       component="main"
       aria-busy="true"
       aria-label="Loading product details"
-      sx={{ backgroundColor: "var(--color-background)", minHeight: "100vh", color: "var(--color-text-primary)", py: { xs: 3, md: 6 } }}
+      sx={{ backgroundColor: "var(--color-background)", minHeight: "100vh", color: "var(--color-text-primary)", py: { xs: 3, md: 5 } }}
     >
-      <Container maxWidth="lg">
-        <Skeleton variant="text" width={180} height={26} sx={{ bgcolor: skeletonColor }} />
-        <Grid container spacing={5} sx={{ mt: 1 }}>
-          <Grid
-            size={{
-              xs: 12,
-              md: 7
-            }}>
-            <Box sx={panelSx}>
-              <Skeleton
-                variant="rounded"
-                sx={{ height: { xs: 300, md: 480 }, bgcolor: skeletonColor, borderRadius: 3 }}
-              />
-            </Box>
-            <Stack direction="row" spacing={1.5} sx={{ mt: 2, overflow: "hidden" }}>
-              {[0, 1, 2, 3].map((item) => (
-                <Skeleton key={item} variant="rounded" width={72} height={72} sx={{ flexShrink: 0, bgcolor: skeletonColor, borderRadius: 1.5 }} />
-              ))}
-            </Stack>
+      <Container maxWidth="xl" sx={{ px: { xs: 2.5, sm: 4, lg: 6 } }}>
+        <Skeleton variant="text" width={180} height={20} sx={{ bgcolor: skeletonColor, mb: { xs: 3, md: 4 } }} />
+        <Grid container spacing={{ xs: 3, md: 5 }} alignItems="flex-start">
+          <Grid size={{ xs: 12, md: 7 }} sx={galleryColumnSx}>
+            <ProductGallerySkeleton color={skeletonColor} />
           </Grid>
           <Grid
             size={{
@@ -341,7 +360,7 @@ export default function ProductPage() {
   const [catalog, setCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [selectedImage, setSelectedImage] = useState(0);
+  const [selectedVariantId, setSelectedVariantId] = useState("");
   const [quantity, setQuantity] = useState(1);
   const [adding, setAdding] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -398,7 +417,7 @@ export default function ProductPage() {
 
   useEffect(() => {
     queueMicrotask(() => {
-      setSelectedImage(0);
+      setSelectedVariantId(product?.variants?.[0]?.id || "");
       setQuantity(1);
       setSaved(false);
       setSaving(false);
@@ -407,7 +426,7 @@ export default function ProductPage() {
       setSelectedShippingName("");
       setShippingError("");
     });
-  }, [product?.slug]);
+  }, [product?.slug, product?.variants]);
 
   useEffect(() => {
     if (product) rememberProduct(product);
@@ -429,21 +448,21 @@ export default function ProductPage() {
   }, [product?.id]);
 
   async function handleAddToCart() {
-    if (!product || product.stock === 0) return;
+    if (!product || !displayedInStock) return;
     setAdding(true);
+    const image = selectedVariant?.image || product.images[0] || "";
     try {
       await addToCart({
         productId: product.id,
         title: product.title,
-        price: product.price,
-        image: product.images[0],
+        variantId: selectedVariant?.id || null,
+        sku: displayedSku,
+        variantName: selectedVariant?.name || null,
+        price: displayedPrice,
+        image,
         quantity,
       });
-      toast.success("Added to cart", {
-        description: `${product.title} is now in your cart.`,
-        action: { label: "View cart", onClick: () => router.push("/cart") },
-        cancel: { label: "Continue shopping" },
-      });
+      showCartAddedToast({ title: product.title, image, quantity, variantName: selectedVariant?.name });
     } catch (error) {
       const isUnauthorized = error.message === "unauthorized";
       (isUnauthorized ? toast.info : toast.error)(isUnauthorized ? "Cart session expired" : "Could not add item", {
@@ -572,11 +591,14 @@ export default function ProductPage() {
   if (loading) return <ProductLoading />;
   if (!product) return <ProductNotFound error={loadError} />;
 
-  const inStock = product.stock === null || product.stock > 0;
-  const currentImage = product.images[selectedImage] || product.images[0];
-  const hasDiscount = Boolean(product.compareAtPrice && product.compareAtPrice > product.price);
-  const discountPercent = hasDiscount ? Math.round(((product.compareAtPrice - product.price) / product.compareAtPrice) * 100) : 0;
-  const stockLabel = product.stock === null ? "In stock" : product.stock > 0 ? `${product.stock} available` : "Out of stock";
+  const selectedVariant = product.variants.find((variant) => variant.id === selectedVariantId) || product.variants[0] || null;
+  const displayedPrice = selectedVariant?.price ?? product.price;
+  const displayedSku = selectedVariant?.sku || product.sku;
+  const displayedStock = selectedVariant?.stock ?? product.stock;
+  const displayedInStock = displayedStock === null || displayedStock > 0;
+  const hasDiscount = Boolean(product.compareAtPrice && product.compareAtPrice > displayedPrice);
+  const discountPercent = hasDiscount ? Math.round(((product.compareAtPrice - displayedPrice) / product.compareAtPrice) * 100) : 0;
+  const stockLabel = displayedStock === null ? "In stock" : displayedStock > 0 ? `${displayedStock} available` : "Out of stock";
   const infoTabs = [
     { id: "details", label: "Product details" },
     ...(product.isCjProduct ? [{ id: "buyer-reviews", label: `Buyer reviews (${product.buyerReviewTotal})` }] : []),
@@ -596,98 +618,42 @@ export default function ProductPage() {
           <Typography sx={{ color: "var(--color-text-primary)", fontSize: "inherit", fontWeight: 700 }} noWrap>{product.title}</Typography>
         </Breadcrumbs>
 
-        <Grid container spacing={{ xs: 4, md: 7 }} alignItems="flex-start">
-          <Grid
-            size={{
-              xs: 12,
-              md: 7
-            }}>
-            <Box component="section" aria-label="Product gallery">
-              <Card
-                sx={{
-                  position: "relative",
-                  overflow: "hidden",
-                  borderRadius: { xs: 3, md: 4 },
-                  bgcolor: "var(--color-surface-muted)",
-                  border: "1px solid var(--color-border)",
-                  boxShadow: "0 22px 55px rgba(43,43,43,0.08)",
-                }}
-              >
-                <Box
-                  component="img"
-                  src={currentImage}
-                  alt={product.alt}
-                  sx={{ display: "block", width: "100%", height: { xs: 390, sm: 500, md: 610 }, objectFit: "cover" }}
-                />
-                <Stack direction="row" spacing={1} sx={{ position: "absolute", top: 18, left: 18 }}>
+        <Grid container spacing={{ xs: 3, md: 5 }} alignItems="flex-start">
+          <Grid size={{ xs: 12, md: 7 }} sx={galleryColumnSx}>
+            <ProductGallery
+              key={`${product.id}:${selectedVariant?.id ?? ""}`}
+              images={product.images}
+              variantImage={selectedVariant?.image}
+              alt={product.alt}
+              badges={
+                <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap" sx={{ pt: 0.5 }}>
                   {product.isTrending && <Chip label="Trending" size="small" sx={{ bgcolor: "var(--color-accent)", color: "#fff", fontWeight: 850 }} />}
                   {hasDiscount && <Chip label={`${discountPercent}% off`} size="small" sx={{ bgcolor: "var(--color-primary)", color: "#fff", fontWeight: 850 }} />}
                 </Stack>
-                <Stack direction="row" spacing={1} sx={{ position: "absolute", top: 14, right: 14 }}>
-                  <Button
+              }
+              actions={
+                <Stack direction="row" spacing={0.75}>
+                  <IconButton
                     type="button"
                     onClick={handleToggleSaved}
                     disabled={saving}
                     aria-label={saved ? "Remove from saved products" : "Save product"}
                     aria-pressed={saved}
-                    sx={{ minWidth: 42, width: 42, height: 42, p: 0, borderRadius: "50%", bgcolor: "rgba(255,255,255,0.92)", color: saved ? "var(--color-error)" : "var(--color-text-primary)", boxShadow: "0 8px 18px rgba(43,43,43,0.12)", "&:hover": { bgcolor: "#fff" } }}
+                    sx={{ ...galleryActionSx, color: saved ? "var(--color-error)" : "var(--color-text-primary)" }}
                   >
                     {saved ? <FavoriteRounded /> : <FavoriteBorderRounded />}
-                  </Button>
-                  <Button
+                  </IconButton>
+                  <IconButton
                     type="button"
                     onClick={handleShare}
                     aria-label="Share product"
-                    sx={{ minWidth: 42, width: 42, height: 42, p: 0, borderRadius: "50%", bgcolor: "rgba(255,255,255,0.92)", color: "var(--color-text-primary)", boxShadow: "0 8px 18px rgba(43,43,43,0.12)", "&:hover": { bgcolor: "#fff" } }}
+                    sx={{ ...galleryActionSx, color: "var(--color-text-primary)" }}
                   >
                     <ShareRounded />
-                  </Button>
+                  </IconButton>
                 </Stack>
-                <Button
-                  component="a"
-                  href={currentImage}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="View full-size product image"
-                  sx={{ position: "absolute", right: 18, bottom: 18, minWidth: 42, width: 42, height: 42, p: 0, borderRadius: "50%", bgcolor: "rgba(255,255,255,0.92)", color: "var(--color-text-primary)", boxShadow: "0 8px 18px rgba(43,43,43,0.12)", "&:hover": { bgcolor: "#fff" } }}
-                >
-                  <ZoomInRounded />
-                </Button>
-                <Box sx={{ position: "absolute", left: 18, bottom: 18, px: 1.25, py: 0.65, borderRadius: 999, bgcolor: "rgba(43,43,43,0.72)", color: "#fff", fontSize: 12, fontWeight: 800 }}>
-                  {selectedImage + 1} / {product.images.length}
-                </Box>
-              </Card>
-
-              <Stack direction="row" spacing={1.5} sx={{ mt: 2, overflowX: "auto", pb: 1, scrollbarWidth: "thin" }}>
-                {product.images.map((image, index) => (
-                  <Box
-                    component="button"
-                    type="button"
-                    key={`${image}-${index}`}
-                    onClick={() => setSelectedImage(index)}
-                    aria-label={`View product image ${index + 1}`}
-                    aria-pressed={index === selectedImage}
-                    sx={{
-                      position: "relative",
-                      border: index === selectedImage ? "2px solid var(--color-primary)" : "1px solid var(--color-border)",
-                      borderRadius: 2.5,
-                      p: 0,
-                      width: 86,
-                      height: 86,
-                      overflow: "hidden",
-                      cursor: "pointer",
-                      flexShrink: 0,
-                      bgcolor: "var(--color-surface)",
-                      opacity: index === selectedImage ? 1 : 0.72,
-                      transition: "opacity 160ms ease, border-color 160ms ease, transform 160ms ease",
-                      "&:hover": { opacity: 1, transform: "translateY(-2px)" },
-                    }}
-                  >
-                    <Box component="img" src={image} alt="" sx={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                  </Box>
-                ))}
-              </Stack>
-            </Box>
+              }
+            />
           </Grid>
 
           <Grid
@@ -695,15 +661,15 @@ export default function ProductPage() {
               xs: 12,
               md: 5
             }}>
-            <Box component="section" aria-labelledby="product-title" sx={{ position: { md: "sticky" }, top: { md: 116 } }}>
+            <Box component="section" aria-labelledby="product-title">
               <Stack spacing={2.5}>
                 <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
                   <Typography sx={{ color: "var(--color-primary)", fontSize: 12, fontWeight: 900, letterSpacing: "0.16em", textTransform: "uppercase" }}>
                     {product.brand || "Weluxo"}
                   </Typography>
-                  {product.sku && <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 11, letterSpacing: "0.04em" }}>SKU {product.sku}</Typography>}
+                  {displayedSku && <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 11, letterSpacing: "0.04em" }}>SKU {displayedSku}</Typography>}
                 </Stack>
-                <Typography id="product-title" component="h1" sx={{ maxWidth: 650, fontSize: { xs: "2.45rem", md: "3.65rem" }, fontWeight: 950, letterSpacing: "-0.055em", lineHeight: 0.98 }}>
+                <Typography id="product-title" component="h1" sx={{ maxWidth: 650, fontSize: { xs: "1.8rem", md: "2.45rem" }, fontWeight: 950, letterSpacing: "-0.055em", lineHeight: 1 }}>
                   {product.title}
                 </Typography>
                 <Stack direction="row" alignItems="center" spacing={1.25} flexWrap="wrap" useFlexGap>
@@ -715,13 +681,44 @@ export default function ProductPage() {
                 </Stack>
 
                 <Stack direction="row" alignItems="baseline" spacing={1.5} flexWrap="wrap" useFlexGap>
-                  <Typography sx={{ color: "var(--color-primary)", fontSize: { xs: 31, md: 36 }, fontWeight: 950, letterSpacing: "-0.04em" }}>
-                    {formatMoney(product.price, product.currency)}
+                  <Typography sx={{ color: "var(--color-primary)", fontSize: { xs: 27, md: 31 }, fontWeight: 950, letterSpacing: "-0.04em" }}>
+                    {formatMoney(displayedPrice, product.currency)}
                   </Typography>
                   {hasDiscount && <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 18, textDecoration: "line-through" }}>{formatMoney(product.compareAtPrice, product.currency)}</Typography>}
-                  {hasDiscount && <Typography sx={{ color: "var(--color-accent-dark)", fontSize: 13, fontWeight: 850 }}>Save {formatMoney(product.compareAtPrice - product.price, product.currency)}</Typography>}
+                  {hasDiscount && <Typography sx={{ color: "var(--color-accent-dark)", fontSize: 13, fontWeight: 850 }}>Save {formatMoney(product.compareAtPrice - displayedPrice, product.currency)}</Typography>}
                 </Stack>
-                <Typography sx={{ color: "var(--color-text-secondary)", lineHeight: 1.8, fontSize: 15, whiteSpace: "pre-line" }}>
+                {product.variants.length > 0 && (
+                  <Box component="section" aria-labelledby="product-variants-title">
+                    <Typography id="product-variants-title" sx={{ mb: 1.1, fontSize: 14, fontWeight: 900 }}>
+                      Choose a variant{selectedVariant ? `: ${selectedVariant.name}` : ""}
+                    </Typography>
+                    <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+                      {product.variants.slice(0, 1).map((variant) => {
+                        const active = variant.id === selectedVariant?.id;
+                        return (
+                          <Box
+                            component="button"
+                            type="button"
+                            key={variant.id}
+                            onClick={() => {
+                              setSelectedVariantId(variant.id);
+                              invalidateShippingQuote();
+                            }}
+                            aria-label={`Select ${variant.name}`}
+                            aria-pressed={active}
+                            sx={{ width: { xs: 66, sm: 76 }, minHeight: 76, p: 0.55, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", gap: 0.4, border: active ? "2px solid var(--color-primary)" : "1px solid var(--color-border)", borderRadius: 2, bgcolor: "var(--color-surface)", color: "var(--color-text-primary)", cursor: "pointer", overflow: "hidden", transition: "border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease", "&:hover": { transform: "translateY(-2px)", boxShadow: "0 5px 14px rgba(43,43,43,0.12)" } }}
+                          >
+                            <ProductPhoto src={variant.image || product.images[0]} sx={{ height: 49, borderRadius: 1.2 }} />
+                            <Typography sx={{ width: "100%", px: 0.2, fontSize: 10, fontWeight: 800, lineHeight: 1.1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {variant.name}
+                            </Typography>
+                          </Box>
+                        );
+                      })}
+                    </Stack>
+                  </Box>
+                )}
+                <Typography sx={{ color: "var(--color-text-secondary)", lineHeight: 1.7, fontSize: 14, whiteSpace: "pre-line" }}>
                   {product.description}
                 </Typography>
 
@@ -730,10 +727,10 @@ export default function ProductPage() {
                     <Stack spacing={2}>
                       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
                         <Stack direction="row" spacing={1} alignItems="center">
-                          <Box sx={{ width: 9, height: 9, borderRadius: "50%", bgcolor: inStock ? "var(--color-success)" : "var(--color-error)", boxShadow: inStock ? "0 0 0 5px rgba(46,139,87,0.12)" : "0 0 0 5px rgba(201,74,74,0.12)" }} />
+                          <Box sx={{ width: 9, height: 9, borderRadius: "50%", bgcolor: displayedInStock ? "var(--color-success)" : "var(--color-error)", boxShadow: displayedInStock ? "0 0 0 5px rgba(46,139,87,0.12)" : "0 0 0 5px rgba(201,74,74,0.12)" }} />
                           <Typography sx={{ fontWeight: 850 }}>{stockLabel}</Typography>
                         </Stack>
-                        {product.stock !== null && product.stock > 0 && product.stock <= 5 && <Typography sx={{ color: "var(--color-accent-dark)", fontSize: 12, fontWeight: 850 }}>Low stock</Typography>}
+                        {displayedStock !== null && displayedStock > 0 && displayedStock <= 5 && <Typography sx={{ color: "var(--color-accent-dark)", fontSize: 12, fontWeight: 850 }}>Low stock</Typography>}
                       </Stack>
                       {product.address && (
                         <Stack direction="row" spacing={1.25} alignItems="flex-start">
@@ -747,12 +744,12 @@ export default function ProductPage() {
                       <Divider sx={{ borderColor: "var(--color-border)" }} />
                       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.25}>
                         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ height: 48, px: 0.5, border: "1px solid var(--color-border)", borderRadius: 999, bgcolor: "var(--color-surface-muted)" }}>
-                          <Button type="button" onClick={() => changeQuantity(-1)} disabled={!inStock || quantity <= 1} aria-label="Decrease quantity" sx={{ minWidth: 40, width: 40, height: 40, p: 0, color: "var(--color-text-primary)" }}><RemoveRounded fontSize="small" /></Button>
+                          <Button type="button" onClick={() => changeQuantity(-1)} disabled={!displayedInStock || quantity <= 1} aria-label="Decrease quantity" sx={{ minWidth: 40, width: 40, height: 40, p: 0, color: "var(--color-text-primary)" }}><RemoveRounded fontSize="small" /></Button>
                           <Typography sx={{ minWidth: 28, textAlign: "center", fontSize: 14, fontWeight: 850 }}>{quantity}</Typography>
-                          <Button type="button" onClick={() => changeQuantity(1)} disabled={!inStock} aria-label="Increase quantity" sx={{ minWidth: 40, width: 40, height: 40, p: 0, color: "var(--color-text-primary)" }}><AddRounded fontSize="small" /></Button>
+                          <Button type="button" onClick={() => changeQuantity(1)} disabled={!displayedInStock} aria-label="Increase quantity" sx={{ minWidth: 40, width: 40, height: 40, p: 0, color: "var(--color-text-primary)" }}><AddRounded fontSize="small" /></Button>
                         </Stack>
-                        <Button fullWidth variant="contained" onClick={handleAddToCart} disabled={!inStock || adding} data-button-loading-managed="true" startIcon={adding ? <CircularProgress size={18} color="inherit" /> : undefined} sx={{ minHeight: 48, px: 3, fontSize: 15, borderRadius: 999 }}>
-                          {adding ? "Adding to cart..." : inStock ? "Add to cart" : "Out of stock"}
+                        <Button fullWidth variant="contained" onClick={handleAddToCart} disabled={!displayedInStock || adding} sx={{ minHeight: 48, px: 3, fontSize: 15, borderRadius: 999 }}>
+                          {adding ? "Adding to cart..." : displayedInStock ? "Add to cart" : "Out of stock"}
                         </Button>
                       </Stack>
                       {product.isCjProduct && (
@@ -765,7 +762,7 @@ export default function ProductPage() {
                               </TextField>
                               <TextField size="small" label="ZIP / postal code" value={shippingPostalCode} onChange={(event) => { setShippingPostalCode(event.target.value); invalidateShippingQuote(); }} />
                             </Box>
-                            <Button type="submit" variant="outlined" disabled={shippingLoading} startIcon={shippingLoading ? <CircularProgress size={16} color="inherit" /> : undefined} sx={{ alignSelf: "flex-start", borderRadius: 999 }}>
+                            <Button type="submit" variant="outlined" disabled={shippingLoading} sx={{ alignSelf: "flex-start", borderRadius: 999 }}>
                               {shippingLoading ? "Checking..." : "Get live shipping options"}
                             </Button>
                             {shippingError && <Alert severity="error">{shippingError}</Alert>}
@@ -838,7 +835,7 @@ export default function ProductPage() {
                   {[
                     ...(product.category ? [["Category", product.category]] : []),
                     ["Brand", product.brand],
-                    ...(product.sku ? [["SKU", product.sku]] : []),
+                    ...(displayedSku ? [["SKU", displayedSku]] : []),
                   ].map(([label, value]) => (
                     <Stack key={label} direction="row" justifyContent="space-between" spacing={2} sx={{ py: 1.25, borderBottom: "1px solid var(--color-border)" }}>
                       <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 13 }}>{label}</Typography>
@@ -900,7 +897,7 @@ export default function ProductPage() {
                   }}>
                   <Card component={Link} href={`/product/${related.slug}`} sx={{ height: "100%", display: "flex", flexDirection: "column", bgcolor: "var(--color-surface)", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 3.5, overflow: "hidden", transition: "transform 180ms ease, box-shadow 180ms ease", "&:hover": { transform: "translateY(-5px)", boxShadow: "0 20px 38px rgba(43,43,43,0.12)" } }}>
                     <Box sx={{ position: "relative", bgcolor: "var(--color-surface-muted)" }}>
-                      <Box component="img" src={related.images[0]} alt={related.alt} sx={{ display: "block", width: "100%", height: 220, objectFit: "cover" }} />
+                      <ProductPhoto src={related.images[0]} alt={related.alt} sx={{ height: 220 }} />
                       <Box sx={{ position: "absolute", right: 12, bottom: 12, width: 34, height: 34, display: "grid", placeItems: "center", borderRadius: "50%", bgcolor: "rgba(255,255,255,0.92)", color: "var(--color-primary)" }}><ArrowForwardRounded sx={{ fontSize: 18 }} /></Box>
                     </Box>
                     <CardContent sx={{ flex: 1, display: "flex", flexDirection: "column", p: 2.25 }}>

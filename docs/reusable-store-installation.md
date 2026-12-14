@@ -1,6 +1,6 @@
 # Reusable store installation and authorization
 
-This document is the installation contract for a new store. The application uses the configured MSSQL database as its only data store; it does not restore, clone, or copy a production database.
+This document is the installation contract for a new store. Bootstrap initializes the configured SQL Server database without copying production data. The application also uses [filesystem storage for content and uploads](persistence.md#data-ownership).
 
 ## 1. Audit summary
 
@@ -9,12 +9,12 @@ The repository contains:
 - `bend/`: Express 4, Apollo/GraphQL (disabled by default), MSSQL, bcrypt, JWT, cookie sessions, upload handling, checkout, support, supplier integrations, and dashboard APIs.
 - `fend/`: Next.js dashboard and storefront. `/api/[...path]` proxies browser API calls to the backend without exposing `BACKEND_URL`.
 - `scripts/create_database.sql`: the legacy-compatible base schema.
-- `database/migrations/001–021`: additive canonical Commerce, CRM, ERP, Integration, Security, RBAC, and customer email automation migrations.
+- `database/migrations/001–022`: additive canonical Commerce, CRM, ERP, Integration, Security, RBAC, customer email automation, and Google identity migrations.
 - `database/seeds/seed-system.sql`: production-safe structural/reference seed.
 
 The legacy base tables are `dbo.Products_tbl`, `dbo.CjImportedProducts_tbl`, `dbo.Comments`, `dbo.footer_tbl`, `dbo.head_tbl`, `dbo.header_tbl`, `dbo.Orders_tbl`, `dbo.ProductAddress_tbl`, `dbo.ProductImages_tbl`, `dbo.ProductVideos_tbl`, and `dbo.User_tbl`. Its views are `dbo.homePage_view` and `dbo.MostChosenProducts`. The canonical migrations add catalog, categories, variants, customers, orders, order items, addresses, payments, refunds, shipments, supplier records, CRM/support, checkout, carts, upload quarantine, rate limits, webhook ledgers, security events, and compatibility views.
 
-Primary keys, foreign keys, unique constraints, indexes, defaults, and check constraints remain defined by the existing foundation/migrations. The repository's exported SQL Server metadata reports no user stored procedures or triggers. The old `bend/TMp/clonedb.sql` is not referenced by bootstrap or application startup and must not be used for installation.
+Primary keys, foreign keys, unique constraints, indexes, defaults, and check constraints are defined in the existing foundation and migrations. [Migration 001](../database/migrations/001_weluxo_platform_upgrade.sql) defines compatibility and ERP triggers. The historical SQL Server export describes its inspected host. Use the [schema sources](persistence.md#schema-and-installation) for installation. The old `bend/TMp/clonedb.sql` is not referenced by bootstrap or application startup and must not be used for installation.
 
 Authentication is bcrypt password verification plus HS256 JWTs recorded in `Security.AuthSessions`. Existing `admin` and `user` claims are accepted for compatibility; runtime policy normalizes them to `admin` and `customer`. New sessions use `owner`, `admin`, or `customer`.
 
@@ -95,7 +95,7 @@ npm run start
 npm run start:frontend
 ```
 
-`db:bootstrap` uses `MIGRATION_DB_*` when supplied, falls back to `DB_*`, creates the legacy-compatible foundation only when the target is empty, applies migrations `001–021` in numeric order, records applied migrations, and runs only `seed-system.sql`. `owner:bootstrap` bcrypt-hashes the configured password, inserts one owner only when no owner exists, and is safe to run again. It never prints credentials and never overwrites an existing owner.
+`db:bootstrap` uses `MIGRATION_DB_*` when supplied, falls back to `DB_*`, creates the legacy-compatible foundation only when the target is empty, applies migrations `001–022` in numeric order, records applied migrations, and runs only `seed-system.sql`. `owner:bootstrap` bcrypt-hashes the configured password, inserts one owner only when no owner exists, and is safe to run again. It never prints credentials and never overwrites an existing owner.
 
 For SQLCMD/SSMS, `database/bootstrap.sql` is the equivalent ordered artifact. Run it from the repository root against the empty target database with `-d <configured-database>`.
 

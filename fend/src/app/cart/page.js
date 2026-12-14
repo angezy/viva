@@ -27,7 +27,6 @@ import {
   CardContent,
   CardMedia,
   Chip,
-  CircularProgress,
   Container,
   Dialog,
   DialogActions,
@@ -103,7 +102,7 @@ function RecommendedProductCard({ product, details, onAdd, adding = false }) {
         </CardContent>
       </Box>
       <Box sx={{ px: 2, pb: 2 }}>
-        <Button fullWidth size="small" variant="contained" onClick={() => onAdd(product)} disabled={adding} data-button-loading-managed="true" startIcon={adding ? <CircularProgress size={16} color="inherit" /> : undefined} sx={{ borderRadius: 999 }}>
+        <Button fullWidth size="small" variant="contained" onClick={() => onAdd(product)} disabled={adding} sx={{ borderRadius: 999 }}>
           {adding ? "Adding..." : "Add to cart"}
         </Button>
       </Box>
@@ -500,7 +499,7 @@ export default function CartPage() {
               <Alert severity="info" sx={{ mb: 2 }}>Shipping prices are calculated live for your cart and destination.</Alert>
               <Stack spacing={2}>{items.map((item) => <CartItem key={item.productId} item={item} pending={pendingId === item.productId} onQuantity={handleQuantity} onRemove={handleRemove} onSave={handleSave} />)}</Stack>
 
-              <Card sx={{ mt: 2, bgcolor: "#ffffff", color: "var(--color-text-primary)", border: "1px solid var(--color-border)" }}><CardContent><Typography variant="h6" sx={{ fontWeight: 850, mb: 1 }}>Have a promo code?</Typography><Box component="form" onSubmit={handleApplyCoupon} sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><TextField size="small" value={couponCode} onChange={(event) => setCouponCode(event.target.value)} placeholder="Enter coupon code" disabled={couponLoading} sx={{ flex: "1 1 220px" }} /><Button type="submit" variant="outlined" disabled={couponLoading} aria-busy={couponLoading} startIcon={couponLoading ? <CircularProgress size={16} color="inherit" aria-label="Applying promo code" /> : undefined} sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 2, minWidth: 88 }}>{couponLoading ? "Applying..." : "Apply"}</Button></Box>{appliedCoupon && <Typography variant="body2" sx={{ mt: 1.25, color: "var(--color-success)" }}>{appliedCoupon} · {couponDiscountPercent}% discount applied</Typography>}</CardContent></Card>
+              <Card sx={{ mt: 2, bgcolor: "#ffffff", color: "var(--color-text-primary)", border: "1px solid var(--color-border)" }}><CardContent><Typography variant="h6" sx={{ fontWeight: 850, mb: 1 }}>Have a promo code?</Typography><Box component="form" onSubmit={handleApplyCoupon} sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><TextField size="small" value={couponCode} onChange={(event) => setCouponCode(event.target.value)} label="Coupon code" disabled={couponLoading} sx={{ flex: "1 1 220px" }} /><Button type="submit" variant="outlined" disabled={couponLoading} aria-busy={couponLoading} sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 2, minWidth: 88 }}>{couponLoading ? "Applying..." : "Apply"}</Button></Box>{appliedCoupon && <Typography variant="body2" sx={{ mt: 1.25, color: "var(--color-success)" }}>{appliedCoupon} · {couponDiscountPercent}% discount applied</Typography>}</CardContent></Card>
 
               <Card sx={{ mt: 2, bgcolor: "#ffffff", color: "var(--color-text-primary)", border: "1px solid var(--color-border)" }}><CardContent><Typography variant="h6" sx={{ fontWeight: 850, mb: 1 }}>Estimate shipping</Typography><Box component="form" onSubmit={handleEstimateShipping} sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr auto" }, gap: 1.5, alignItems: "start" }}><TextField select size="small" label="Country" value={shippingCountry} onChange={(event) => setShippingCountry(event.target.value)}>{countryOptions.map((country) => <MenuItem key={country.code} value={country.code}>{country.label}</MenuItem>)}</TextField><TextField size="small" label="ZIP / postal code" value={shippingPostalCode} onChange={(event) => setShippingPostalCode(event.target.value)} /><Button type="submit" variant="contained" disabled={shippingLoading} sx={{ borderRadius: 2, minHeight: 40 }}>{shippingLoading ? "Calculating..." : "Calculate"}</Button></Box><Stack spacing={1} sx={{ mt: 2 }}>{shippingEstimates.map((estimate) => <Button key={estimate.method} onClick={() => chooseShippingMethod(estimate)} sx={{ justifyContent: "space-between", textAlign: "left", color: "var(--color-text-primary)", p: 1.5, borderRadius: 2, border: shippingMethod === estimate.method ? "1px solid var(--color-primary)" : "1px solid var(--color-border)", bgcolor: shippingMethod === estimate.method ? "var(--color-primary-soft)" : "transparent" }}><Box><Typography variant="body2" sx={{ fontWeight: 800 }}>{estimate.label}</Typography><Typography variant="caption" sx={{ color: "var(--color-text-secondary)" }}>{estimate.window}</Typography></Box><Typography>{estimate.cost ? money(estimate.cost) : "FREE"}</Typography></Button>)}</Stack></CardContent></Card>
             </Box>

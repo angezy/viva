@@ -26,4 +26,5 @@
 :r database/migrations/019_hypersku_supplier.sql
 :r database/migrations/020_rbac_roles_permissions.sql
 :r database/migrations/021_customer_email_automation.sql
+:r database/migrations/022_google_customer_identities.sql
 :r database/seeds/seed-system.sql

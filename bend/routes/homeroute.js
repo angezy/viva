@@ -39,6 +39,19 @@ const {
   normalizeCouponCode,
 } = require("../utils/coupons");
 const { validateUploadedFiles } = require("../utils/fileSecurity");
+const {
+  GOOGLE_LINK_COOKIE,
+  GOOGLE_STATE_COOKIE,
+  beginGoogleAuthorization,
+  clearGoogleCookie,
+  exchangeGoogleCode,
+  googleConfiguration,
+  googleErrorPath,
+  googleReturnPath,
+  googleStateMatches,
+  readGoogleCookie,
+  signGoogleCookie,
+} = require("../utils/googleOAuth");
 const { parseBoundedInteger } = require("../utils/securityControls");
 const {
   authenticateRequest,
@@ -57,7 +70,7 @@ const {
 } = require("../utils/durableCartStore");
 const { requireSchemaObjects } = require("../utils/schemaSecurity");
 const { recordSecurityEvent } = require("../utils/securityAudit");
-const { extractCjImageUrls, sanitizeCjDescription } = require("../utils/cjProductContent");
+const { extractCjImageUrls, resolveCjProductName, sanitizeCjDescription } = require("../utils/cjProductContent");
 const { Country } = require("country-state-city");
 
 function configuredStoreName() {
@@ -282,83 +295,8 @@ function isUniqueConstraintError(err) {
   );
 }
 
-const GOOGLE_STATE_COOKIE_NAME = "viva_google_oauth_state";
-const GOOGLE_STATE_TTL_MS = 10 * 60 * 1000;
-
-function googleStateCookieOptions(maxAge = GOOGLE_STATE_TTL_MS) {
-  const domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
-  return {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge,
-    ...(domain ? { domain } : {}),
-  };
-}
-
-function firstForwardedValue(value) {
-  return String(value || "").split(",")[0].trim();
-}
-
-function getFrontendOrigin(req) {
-  const configured = process.env.FRONTEND_URL?.trim();
-  if (configured) {
-    return new URL(configured).origin;
-  }
-
-  const protocol = firstForwardedValue(req.headers?.["x-forwarded-proto"]) || req.protocol || "http";
-  const host = firstForwardedValue(req.headers?.["x-forwarded-host"]) || req.get("host");
-  return `${protocol}://${host}`;
-}
-
-function getGoogleRedirectUri(req) {
-  const configured = process.env.GOOGLE_REDIRECT_URI?.trim();
-  if (configured) return configured;
-  return `${getFrontendOrigin(req)}/api/auth/google/callback`;
-}
-
-function googleErrorRedirect(req, errorCode) {
-  const redirect = new URL("/signin", getFrontendOrigin(req));
-  redirect.searchParams.set("error", errorCode);
-  return redirect.toString();
-}
-
-function hasMatchingOAuthState(expected, actual) {
-  if (typeof expected !== "string" || typeof actual !== "string" || !expected || !actual) return false;
-  const expectedBuffer = Buffer.from(expected);
-  const actualBuffer = Buffer.from(actual);
-  return expectedBuffer.length === actualBuffer.length
-    && crypto.timingSafeEqual(expectedBuffer, actualBuffer);
-}
-
-async function exchangeGoogleCode(code, redirectUri) {
-  const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: process.env.GOOGLE_CLIENT_ID,
-      client_secret: process.env.GOOGLE_CLIENT_SECRET,
-      redirect_uri: redirectUri,
-      grant_type: "authorization_code",
-    }),
-  });
-  const tokenData = await tokenResponse.json().catch(() => null);
-  if (!tokenResponse.ok || !tokenData?.access_token) {
-    throw new Error("Google authorization code exchange failed");
-  }
-
-  const profileResponse = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-    headers: { Authorization: `Bearer ${tokenData.access_token}` },
-  });
-  const profile = await profileResponse.json().catch(() => null);
-  if (!profileResponse.ok || !profile?.sub || !profile?.email || profile.email_verified !== true) {
-    throw new Error("Google account email could not be verified");
-  }
-
-  return profile;
-}
+const GOOGLE_STATE_PATH = "/api/auth/google";
+const GOOGLE_LINK_PATH = "/api/login";
 
 function getGoogleNameParts(profile = {}) {
   const profileName = String(profile.name || "").trim();
@@ -372,7 +310,7 @@ function getGoogleNameParts(profile = {}) {
   return { firstName, lastName, fullName };
 }
 
-async function syncGoogleCustomerIdentity(pool, email, profile, nameParts) {
+async function syncGoogleCustomerIdentity(pool, email, profile, nameParts, username) {
   if (!nameParts.fullName) return;
   try {
     const requiredColumns = await Promise.all([
@@ -383,7 +321,6 @@ async function syncGoogleCustomerIdentity(pool, email, profile, nameParts) {
     const normalizedEmail = String(email || "").trim().toLowerCase();
     const googleSubject = String(profile.sub || "").trim();
     const customerNumber = `CUS-G-${crypto.createHash("sha256").update(googleSubject).digest("hex").slice(0, 34)}`.slice(0, 40);
-    const username = `google_${googleSubject.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 90)}`;
     const request = pool.request()
       .input("GoogleEmail", sql.NVarChar(255), normalizedEmail)
       .input("GoogleCustomerNumber", sql.NVarChar(40), customerNumber)
@@ -420,68 +357,107 @@ async function syncGoogleCustomerIdentity(pool, email, profile, nameParts) {
   }
 }
 
+async function googleIdentityTransaction(pool, work) {
+  for (let attempt = 0; ; attempt += 1) {
+    const transaction = pool.transaction();
+    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+    try {
+      const result = await work(transaction);
+      await transaction.commit();
+      return result;
+    } catch (error) {
+      await transaction.rollback().catch(() => {});
+      if (attempt > 0 || (error.number !== 1205 && !isUniqueConstraintError(error))) throw error;
+    }
+  }
+}
+
+async function googleUsersByEmail(transaction, email) {
+  const result = await transaction.request()
+    .input("Email", sql.NVarChar(255), email)
+    .query("SELECT TOP (2) UserID, Email, Role, PasswordHash FROM dbo.User_tbl WHERE LOWER(LTRIM(RTRIM(Email))) = @Email");
+  return normalizeResult(result);
+}
+
+function storeGoogleIdentity(transaction, userId, subject) {
+  return transaction.request()
+    .input("UserId", sql.Int, userId)
+    .input("Subject", sql.VarChar(255), subject)
+    .query("INSERT INTO [Security].[GoogleIdentities] ([UserId], [GoogleSubject]) VALUES (@UserId, @Subject)");
+}
+
 async function findOrCreateGoogleUser(pool, profile, clientIp) {
-  const email = String(profile.email).trim().toLowerCase();
   const googleName = getGoogleNameParts(profile);
-  const existingResult = await pool.request()
-    .input("Email", sql.NVarChar(255), email)
-    .query("SELECT TOP 1 UserID, Email, Role FROM User_tbl WHERE LOWER(LTRIM(RTRIM(Email))) = @Email");
-  const existing = normalizeResult(existingResult)[0];
+  const columns = await getUserTableColumns(pool);
+  const user = await googleIdentityTransaction(pool, async (transaction) => {
+    const linkedResult = await transaction.request()
+      .input("Subject", sql.VarChar(255), profile.sub)
+      .query(`SELECT u.UserID, u.Email, u.Role
+        FROM [Security].[GoogleIdentities] g
+        INNER JOIN dbo.User_tbl u ON u.UserID = g.UserId
+        WHERE g.GoogleSubject = @Subject`);
+    const linked = normalizeResult(linkedResult)[0];
+    if (linked) {
+      if (isStaffRole(linked.Role)) return { error: "google_admin_not_allowed" };
+      const update = transaction.request().input("UserId", sql.Int, linked.UserID);
+      const loginIp = clientIp && columns.has("lastip");
+      if (loginIp) update.input("LastIP", sql.NVarChar(45), clientIp);
+      await update.query(`UPDATE dbo.User_tbl SET LastLogin = GETDATE()${loginIp ? ", LastIP = @LastIP" : ""} WHERE UserID = @UserId`);
+      return { id: linked.UserID, email: linked.Email, isNew: false };
+    }
 
-  if (existing && isStaffRole(existing.Role)) {
-    throw new Error("Google sign-in is not available for administrator accounts");
-  }
+    const [existing, duplicate] = await googleUsersByEmail(transaction, profile.email);
+    if (duplicate) return { error: "google_signin_failed" };
+    if (existing) {
+      if (isStaffRole(existing.Role)) return { error: "google_admin_not_allowed" };
+      return { error: "google_link_required", id: existing.UserID };
+    }
 
-  const optionalFields = [];
-  if (clientIp && (await hasUserColumn(pool, "lastip"))) optionalFields.push({ name: "LastIP", value: clientIp });
-  if (await hasUserColumn(pool, "fullname") && googleName.fullName) optionalFields.push({ name: "FullName", value: googleName.fullName });
-  if (await hasUserColumn(pool, "avatarurl") && profile.picture) optionalFields.push({ name: "AvatarUrl", value: String(profile.picture).slice(0, 1000) });
-
-  if (existing) {
-    const setClauses = ["LastLogin = GETDATE()"];
-    let updateRequest = pool.request().input("UserId", sql.Int, Number(existing.UserID));
-    optionalFields.forEach((field, index) => {
-      setClauses.push(`[${field.name}] = @GoogleField${index}`);
-      updateRequest = updateRequest.input(`GoogleField${index}`, sql.NVarChar, field.value);
-    });
-    await updateRequest.query(`UPDATE User_tbl SET ${setClauses.join(", ")} WHERE UserID = @UserId`);
-    await syncGoogleCustomerIdentity(pool, email, profile, googleName);
-    return { id: existing.UserID, email, role: normalizeRole(existing.Role), isNew: false };
-  }
-
-  const username = `google_${String(profile.sub).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 90)}`;
-  const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 12);
-  const insertFields = [
-    { name: "Username", type: sql.NVarChar(100), parameter: "GoogleUsername", value: username },
-    { name: "Email", type: sql.NVarChar(255), parameter: "GoogleEmail", value: email },
-    { name: "PasswordHash", type: sql.NVarChar(255), parameter: "GooglePasswordHash", value: passwordHash },
-    { name: "Role", type: sql.NVarChar(50), parameter: "GoogleRole", value: "customer" },
-  ];
-  optionalFields.forEach((field, index) => {
-    insertFields.push({
-      name: field.name,
-      type: sql.NVarChar,
-      parameter: `GoogleInsertField${index}`,
-      value: field.value,
-    });
+    const username = `google_${crypto.randomUUID()}`;
+    const insert = transaction.request()
+      .input("Username", sql.NVarChar(100), username)
+      .input("Email", sql.NVarChar(255), profile.email)
+      .input("PasswordHash", sql.NVarChar(255), await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 12));
+    const names = ["Username", "Email", "PasswordHash", "Role", "CreatedAt", "LastLogin"];
+    const values = ["@Username", "@Email", "@PasswordHash", "N'customer'", "GETDATE()", "GETDATE()"];
+    const optionalFields = [
+      ["LastIP", 45, clientIp],
+      ["FullName", 250, googleName.fullName],
+      ["AvatarUrl", 1000, profile.picture],
+    ];
+    for (const [name, length, value] of optionalFields) {
+      if (!value || !columns.has(name.toLowerCase())) continue;
+      insert.input(name, sql.NVarChar(length), String(value).slice(0, length));
+      names.push(name);
+      values.push(`@${name}`);
+    }
+    await insert.query(`INSERT INTO dbo.User_tbl (${names.join(", ")}) VALUES (${values.join(", ")})`);
+    const [created, other] = await googleUsersByEmail(transaction, profile.email);
+    if (!created || other || isStaffRole(created.Role)) throw new Error("Google account could not be created");
+    await storeGoogleIdentity(transaction, created.UserID, profile.sub);
+    return { id: created.UserID, email: created.Email, username, isNew: true };
   });
+  if (user.isNew) await syncGoogleCustomerIdentity(pool, user.email, profile, googleName, user.username);
+  return user;
+}
 
-  let insertRequest = pool.request();
-  insertFields.forEach((field) => {
-    insertRequest = insertRequest.input(field.parameter, field.type, field.value);
+async function linkGoogleAfterPassword(pool, user, pending) {
+  if (!pending || pending.userId !== user.UserID || isStaffRole(user.Role)) return false;
+  return googleIdentityTransaction(pool, async (transaction) => {
+    const [current, duplicate] = await googleUsersByEmail(transaction, pending.email);
+    if (!current || duplicate || current.UserID !== user.UserID || isStaffRole(current.Role)
+      || current.PasswordHash !== user.PasswordHash) return false;
+
+    const result = await transaction.request()
+      .input("UserId", sql.Int, user.UserID)
+      .input("Subject", sql.VarChar(255), pending.subject)
+      .query(`SELECT [UserId], [GoogleSubject] FROM [Security].[GoogleIdentities]
+        WHERE [UserId] = @UserId OR [GoogleSubject] = @Subject`);
+    const [linked, conflicting] = normalizeResult(result);
+    if (linked) return !conflicting && linked.UserId === user.UserID && linked.GoogleSubject === pending.subject;
+    await storeGoogleIdentity(transaction, user.UserID, pending.subject);
+    return true;
   });
-  await insertRequest.query(`
-    INSERT INTO User_tbl (${insertFields.map((field) => `[${field.name}]`).join(", ")}, CreatedAt)
-    VALUES (${insertFields.map((field) => `@${field.parameter}`).join(", ")}, GETDATE())
-  `);
-
-  const createdResult = await pool.request()
-    .input("Email", sql.NVarChar(255), email)
-    .query("SELECT TOP 1 UserID, Email, Role FROM User_tbl WHERE LOWER(LTRIM(RTRIM(Email))) = @Email");
-  const created = normalizeResult(createdResult)[0];
-  if (!created) throw new Error("Google account could not be created");
-  await syncGoogleCustomerIdentity(pool, email, profile, googleName);
-  return { id: created.UserID, email, role: normalizeRole(created.Role), isNew: true };
 }
 
 function getRequestIp(req) {
@@ -939,15 +915,11 @@ async function persistLegacyTrending(pool, productId, isTrending) {
   return true;
 }
 
-async function upsertCanonicalProductPricing(pool, productId, payload, canonicalProductId = null) {
+async function upsertCanonicalProductPricing(pool, canonicalProductId, payload) {
   if (!(await getCanonicalCatalogState(pool))) return false;
-  const productResult = canonicalProductId
-    ? await pool.request()
-      .input("ProductId", sql.UniqueIdentifier, canonicalProductId)
-      .query(`SELECT TOP 1 [Id], [DefaultVariantId] FROM [Commerce].[Products] WHERE [Id] = @ProductId;`)
-    : await pool.request()
-      .input("LegacyProductId", sql.Int, Number(productId))
-      .query(`SELECT TOP 1 [Id], [DefaultVariantId] FROM [Commerce].[Products] WHERE [LegacyProductId] = @LegacyProductId;`);
+  const productResult = await pool.request()
+    .input("ProductId", sql.UniqueIdentifier, canonicalProductId)
+    .query(`SELECT [Id], [DefaultVariantId], [SKU] FROM [Commerce].[Products] WHERE [Id] = @ProductId;`);
   const product = normalizeResult(productResult)[0];
   if (!product) return false;
 
@@ -976,7 +948,7 @@ async function upsertCanonicalProductPricing(pool, productId, payload, canonical
   } else {
     const variantRequest = pool.request()
       .input("ProductId", sql.UniqueIdentifier, product.Id)
-      .input("SKU", sql.NVarChar(100), payload.sku || `LEGACY-${productId}`)
+      .input("SKU", sql.NVarChar(100), product.SKU)
       .input("VariantName", sql.NVarChar(255), "Default")
       .input("CostPrice", sql.Decimal(19, 4), payload.buyPrice)
       .input("SellingPrice", sql.Decimal(19, 4), payload.salePrice)
@@ -1029,12 +1001,14 @@ async function loadCanonicalProductPricing(pool, productIds = []) {
     const result = await request.query(`
       IF OBJECT_ID(N'[Commerce].[LegacyProductInventoryMappings]', N'U') IS NOT NULL
       BEGIN
-        SELECT p.[LegacyProductId] AS [StorefrontProductId], p.[Id] AS [CanonicalProductId], p.[SKU],
+        SELECT l.[PID] AS [StorefrontProductId], p.[Id] AS [CanonicalProductId], p.[SKU],
                v.[Id] AS [VariantId], v.[CostPrice], v.[SellingPrice], v.[CompareAtPrice],
                v.[Currency], v.[AvailableQuantity], p.[IsTrending], 0 AS [MappingPriority]
-        FROM [Commerce].[Products] p
+        FROM [dbo].[Products_tbl] l
+        INNER JOIN [Commerce].[Products] p ON p.[Slug] = CONCAT(N'legacy-', l.[PID])
         LEFT JOIN [Commerce].[ProductVariants] v ON v.[Id] = p.[DefaultVariantId]
-        WHERE p.[LegacyProductId] IN (${parameters.join(", ")})
+        WHERE l.[PID] IN (${parameters.join(", ")})
+          AND NOT EXISTS (SELECT 1 FROM [Commerce].[LegacyProductInventoryMappings] m WHERE m.[ProductId] = p.[Id])
 
         UNION ALL
 
@@ -1048,12 +1022,13 @@ async function loadCanonicalProductPricing(pool, productIds = []) {
       END
       ELSE
       BEGIN
-        SELECT p.[LegacyProductId] AS [StorefrontProductId], p.[Id] AS [CanonicalProductId], p.[SKU],
+        SELECT l.[PID] AS [StorefrontProductId], p.[Id] AS [CanonicalProductId], p.[SKU],
                v.[Id] AS [VariantId], v.[CostPrice], v.[SellingPrice], v.[CompareAtPrice],
                v.[Currency], v.[AvailableQuantity], p.[IsTrending], 0 AS [MappingPriority]
-        FROM [Commerce].[Products] p
+        FROM [dbo].[Products_tbl] l
+        INNER JOIN [Commerce].[Products] p ON p.[Slug] = CONCAT(N'legacy-', l.[PID])
         LEFT JOIN [Commerce].[ProductVariants] v ON v.[Id] = p.[DefaultVariantId]
-        WHERE p.[LegacyProductId] IN (${parameters.join(", ")});
+        WHERE l.[PID] IN (${parameters.join(", ")});
       END;
     `);
     const mapped = new Map();
@@ -1404,36 +1379,25 @@ async function ensureSavedProductsTable(pool) {
   }
 }
 
-async function findCanonicalProductForLegacy(pool, legacyProductId, sku) {
-  const mappingResult = await pool.request()
+async function findCanonicalProductForLegacy(pool, legacyProductId) {
+  const result = await pool.request()
     .input("LegacyProductId", sql.Int, legacyProductId)
+    .input("Slug", sql.NVarChar(255), `legacy-${legacyProductId}`)
     .query(`
       IF OBJECT_ID(N'[Commerce].[LegacyProductInventoryMappings]', N'U') IS NOT NULL
       BEGIN
         SELECT TOP 1 p.[Id], p.[DefaultVariantId]
-        FROM [Commerce].[LegacyProductInventoryMappings] m
-        INNER JOIN [Commerce].[Products] p ON p.[Id] = m.[ProductId]
-        WHERE m.[LegacyProductId] = @LegacyProductId;
+        FROM [Commerce].[Products] p
+        LEFT JOIN [Commerce].[LegacyProductInventoryMappings] m ON m.[ProductId] = p.[Id]
+        WHERE m.[LegacyProductId] = @LegacyProductId OR (m.[ProductId] IS NULL AND p.[Slug] = @Slug)
+        ORDER BY CASE WHEN m.[LegacyProductId] = @LegacyProductId THEN 0 ELSE 1 END;
       END
       ELSE
       BEGIN
-        SELECT CAST(NULL AS UNIQUEIDENTIFIER) AS [Id], CAST(NULL AS UNIQUEIDENTIFIER) AS [DefaultVariantId]
-        WHERE 1 = 0;
+        SELECT [Id], [DefaultVariantId] FROM [Commerce].[Products] WHERE [Slug] = @Slug;
       END;
     `);
-  const mappedProduct = normalizeResult(mappingResult)[0] || null;
-  if (mappedProduct?.Id) return mappedProduct;
-
-  const directResult = await pool.request()
-    .input("LegacyProductId", sql.Int, legacyProductId)
-    .input("SKU", sql.NVarChar(100), sku)
-    .query(`
-      SELECT TOP 1 [Id], [DefaultVariantId]
-      FROM [Commerce].[Products]
-      WHERE [LegacyProductId] = @LegacyProductId OR [SKU] = @SKU
-      ORDER BY CASE WHEN [LegacyProductId] = @LegacyProductId THEN 0 ELSE 1 END;
-    `);
-  return normalizeResult(directResult)[0] || null;
+  return normalizeResult(result)[0] || null;
 }
 
 async function ensureLegacyProductInventoryMapping(pool, legacyProductId, canonicalProductId) {
@@ -1447,29 +1411,16 @@ async function ensureLegacyProductInventoryMapping(pool, legacyProductId, canoni
       END
       ELSE
       BEGIN
-        BEGIN TRY
-          BEGIN TRANSACTION;
-          DECLARE @ExistingProductId UNIQUEIDENTIFIER;
-          SELECT @ExistingProductId = [ProductId]
-          FROM [Commerce].[LegacyProductInventoryMappings] WITH (UPDLOCK, HOLDLOCK)
-          WHERE [LegacyProductId] = @LegacyProductId;
-
-          IF @ExistingProductId IS NULL
-            INSERT INTO [Commerce].[LegacyProductInventoryMappings] ([LegacyProductId], [ProductId])
-            VALUES (@LegacyProductId, @CanonicalProductId);
-          ELSE IF @ExistingProductId <> @CanonicalProductId
-            THROW 50005, 'Legacy product inventory mapping conflicts with an existing canonical product', 1;
-          ELSE
-            UPDATE [Commerce].[LegacyProductInventoryMappings]
-            SET [UpdatedAt] = SYSUTCDATETIME()
-            WHERE [LegacyProductId] = @LegacyProductId;
-          COMMIT TRANSACTION;
-          SELECT CAST(1 AS bit) AS [Ready];
-        END TRY
-        BEGIN CATCH
-          IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
-          THROW;
-        END CATCH;
+        MERGE [Commerce].[LegacyProductInventoryMappings] WITH (HOLDLOCK) AS target
+        USING (SELECT @LegacyProductId AS [LegacyProductId]) AS source
+        ON target.[LegacyProductId] = source.[LegacyProductId]
+        WHEN MATCHED AND target.[ProductId] = @CanonicalProductId THEN
+          UPDATE SET [UpdatedAt] = SYSUTCDATETIME()
+        WHEN NOT MATCHED THEN
+          INSERT ([LegacyProductId], [ProductId]) VALUES (@LegacyProductId, @CanonicalProductId);
+        IF @@ROWCOUNT = 0
+          THROW 50005, 'Legacy product inventory mapping conflicts with an existing canonical product', 1;
+        SELECT CAST(1 AS bit) AS [Ready];
       END;
     `);
   return normalizeResult(result)[0]?.Ready === true || normalizeResult(result)[0]?.Ready === 1;
@@ -1482,7 +1433,8 @@ async function ensureCanonicalProductForLegacy(pool, productId, payload, imageUr
   if (!Number.isFinite(numericProductId)) return false;
 
   const sku = String(payload.sku || `LEGACY-${numericProductId}`).trim().slice(0, 100) || `LEGACY-${numericProductId}`;
-  let product = await findCanonicalProductForLegacy(pool, numericProductId, sku);
+  const existingProduct = await findCanonicalProductForLegacy(pool, numericProductId);
+  let product = existingProduct;
   const slug = `legacy-${numericProductId}`;
 
   if (!product) {
@@ -1501,7 +1453,12 @@ async function ensureCanonicalProductForLegacy(pool, productId, payload, imageUr
       VALUES (@SKU, @Name, @Slug, @ShortDescription, @Description, @Brand, N'Active', N'Physical', SYSUTCDATETIME());
     `);
     product = normalizeResult(insertedResult)[0] || null;
-  } else {
+  }
+
+  if (!product?.Id) return false;
+  await ensureLegacyProductInventoryMapping(pool, numericProductId, product.Id);
+
+  if (existingProduct) {
     await pool.request()
       .input("ProductId", sql.UniqueIdentifier, product.Id)
       .input("Name", sql.NVarChar(255), payload.name || `Product ${numericProductId}`)
@@ -1515,17 +1472,12 @@ async function ensureCanonicalProductForLegacy(pool, productId, payload, imageUr
       `);
   }
 
-  if (!product?.Id) return false;
-
-  await upsertCanonicalProductPricing(pool, numericProductId, {
+  await upsertCanonicalProductPricing(pool, product.Id, {
     buyPrice: payload.buyPrice,
     salePrice: payload.salePrice,
     stock: payload.stock,
     currency: payload.currency,
-    sku,
-  }, product.Id);
-
-  await ensureLegacyProductInventoryMapping(pool, numericProductId, product.Id);
+  });
 
   const variantResult = await pool.request()
     .input("ProductId", sql.UniqueIdentifier, product.Id)
@@ -2896,22 +2848,28 @@ async function createDurableCheckout(pool, details) {
             SELECT @MappedProductId = [ProductId]
             FROM [Commerce].[LegacyProductInventoryMappings] WITH (UPDLOCK, HOLDLOCK)
             WHERE [LegacyProductId] = @LegacyProductId;
-          END;
-
-          IF @MappedProductId IS NOT NULL
-          BEGIN
-            SELECT TOP 1 @VariantId = v.[Id]
-            FROM [Commerce].[Products] p WITH (HOLDLOCK)
-            INNER JOIN [Commerce].[ProductVariants] v WITH (UPDLOCK, HOLDLOCK) ON v.[Id] = p.[DefaultVariantId]
-            WHERE p.[Id] = @MappedProductId AND p.[Status] = N'Active' AND v.[Status] = N'Active';
+            IF @MappedProductId IS NULL
+            BEGIN
+              SELECT @MappedProductId = p.[Id]
+              FROM [Commerce].[Products] p WITH (HOLDLOCK)
+              WHERE p.[Slug] = CONCAT(N'legacy-', @LegacyProductId)
+                AND NOT EXISTS (
+                  SELECT 1 FROM [Commerce].[LegacyProductInventoryMappings] m WITH (HOLDLOCK)
+                  WHERE m.[ProductId] = p.[Id]
+                );
+            END;
           END
           ELSE
           BEGIN
-            SELECT TOP 1 @VariantId = v.[Id]
-            FROM [Commerce].[Products] p WITH (HOLDLOCK)
-            INNER JOIN [Commerce].[ProductVariants] v WITH (UPDLOCK, HOLDLOCK) ON v.[Id] = p.[DefaultVariantId]
-            WHERE p.[LegacyProductId] = @LegacyProductId AND p.[Status] = N'Active' AND v.[Status] = N'Active';
+            SELECT @MappedProductId = [Id]
+            FROM [Commerce].[Products] WITH (HOLDLOCK)
+            WHERE [Slug] = CONCAT(N'legacy-', @LegacyProductId);
           END;
+
+          SELECT @VariantId = v.[Id]
+          FROM [Commerce].[Products] p WITH (HOLDLOCK)
+          INNER JOIN [Commerce].[ProductVariants] v WITH (UPDLOCK, HOLDLOCK) ON v.[Id] = p.[DefaultVariantId]
+          WHERE p.[Id] = @MappedProductId AND p.[Status] = N'Active' AND v.[Status] = N'Active';
           IF @VariantId IS NULL THROW 50001, 'Product inventory mapping is unavailable', 1;
 
           DECLARE @ExpiredQuantity DECIMAL(19,4) = 0;
@@ -3182,18 +3140,16 @@ async function saveCanonicalOrderSnapshot(pool, userId, order) {
         let variantId = null;
         let canonicalCost = null;
         if (Number.isFinite(legacyProductId)) {
-          const productResult = await new sql.Request(transaction)
-            .input("LegacyProductId", sql.Int, legacyProductId)
+          const product = await findCanonicalProductForLegacy(transaction, legacyProductId);
+          canonicalProductId = product?.Id || null;
+          variantId = product?.DefaultVariantId || null;
+          const variantResult = variantId && await transaction.request()
+            .input("VariantId", sql.UniqueIdentifier, variantId)
             .query(`
-              SELECT TOP 1 p.[Id] AS [ProductId], p.[DefaultVariantId], v.[CostPrice]
-              FROM [Commerce].[Products] p
-              LEFT JOIN [Commerce].[ProductVariants] v ON v.[Id] = p.[DefaultVariantId]
-              WHERE p.[LegacyProductId] = @LegacyProductId;
+              SELECT [CostPrice] FROM [Commerce].[ProductVariants] WHERE [Id] = @VariantId;
             `);
-          const productRow = normalizeResult(productResult)[0];
-          canonicalProductId = productRow?.ProductId || null;
-          variantId = productRow?.DefaultVariantId || null;
-          canonicalCost = productRow?.CostPrice == null ? null : Number(productRow.CostPrice);
+          const cost = normalizeResult(variantResult)[0]?.CostPrice;
+          canonicalCost = cost == null ? null : Number(cost);
         }
 
         const quantity = Math.max(0.0001, Number(item.quantity) || 0);
@@ -3598,13 +3554,7 @@ function normalizeCjProductData(raw, pid) {
       detailData?.commentTotal
   );
 
-  const name =
-    rich.nameEn ||
-    rich.name ||
-    rich.title ||
-    rich.productName ||
-    rich.productNameEn ||
-    `CJ Product ${pid}`;
+  const name = resolveCjProductName(pid, rich, candidate);
   const category =
     rich.category ||
     rich.categoryName ||
@@ -4018,28 +3968,22 @@ async function fetchCjProduct(pid) {
 
 
 async function upsertCjImportMapping(pool, pid, productId, price, rawJson) {
-  const ensured = await ensureCjImportsTable(pool);
-  if (!ensured) return;
-  try {
-    const serializedRawJson = rawJson ? JSON.stringify(rawJson) : null;
-    await pool
-      .request()
-      .input("Pid", sql.NVarChar, pid)
-      .input("ProductId", sql.Int, productId)
-      .input("Price", sql.Decimal(18, 2), Number(price) || 0)
-      .input("RawJson", sql.NVarChar(sql.MAX), serializedRawJson)
-      .query(`
-        MERGE [Integration].[CjImportMappings] AS target
-        USING (SELECT @Pid AS Pid) AS source
-        ON target.Pid = source.Pid
-        WHEN MATCHED THEN
-          UPDATE SET ProductId = @ProductId, Price = @Price, RawJson = @RawJson, UpdatedAt = GETDATE()
-        WHEN NOT MATCHED THEN
-          INSERT (Pid, ProductId, Price, RawJson) VALUES (@Pid, @ProductId, @Price, @RawJson);
-      `);
-  } catch (err) {
-    console.error("Unable to upsert CJ import mapping:", err);
-  }
+  const serializedRawJson = rawJson ? JSON.stringify(rawJson) : null;
+  await pool
+    .request()
+    .input("Pid", sql.NVarChar(120), pid)
+    .input("ProductId", sql.Int, productId)
+    .input("Price", sql.Decimal(18, 2), Number(price) || 0)
+    .input("RawJson", sql.NVarChar(sql.MAX), serializedRawJson)
+    .query(`
+      MERGE [Integration].[CjImportMappings] AS target
+      USING (SELECT @Pid AS Pid) AS source
+      ON target.Pid = source.Pid
+      WHEN MATCHED THEN
+        UPDATE SET ProductId = @ProductId, Price = @Price, RawJson = @RawJson, UpdatedAt = GETDATE()
+      WHEN NOT MATCHED THEN
+        INSERT (Pid, ProductId, Price, RawJson) VALUES (@Pid, @ProductId, @Price, @RawJson);
+    `);
 }
 
 async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, desiredBuyPrice = null) {
@@ -4055,7 +3999,6 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
     ? normalized.price
     : 0;
 
-  await ensureCjImportsTable(pool);
   const schemaOk = await ensureProductsSchemaForCj(pool);
 
   const categoryDb = schemaOk
@@ -4077,8 +4020,8 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
 
   const existing = await pool
     .request()
-    .input("Pid", sql.NVarChar, pid)
-    .query("SELECT TOP 1 ProductId FROM [Integration].[CjImportMappings] WHERE Pid = @Pid");
+    .input("Pid", sql.NVarChar(120), pid)
+    .query("SELECT ProductId FROM [Integration].[CjImportMappings] WITH (UPDLOCK, HOLDLOCK) WHERE Pid = @Pid");
 
   const existingRows = normalizeResult(existing);
   const imagesRaw = Array.isArray(normalized.images)
@@ -4223,8 +4166,8 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
 
 async function persistSelectedCjVariants(pool, legacyProductId, selectedVariants = [], fallback = {}) {
   if (!(await getCanonicalCatalogState(pool)) || !Array.isArray(selectedVariants) || !selectedVariants.length) return;
-  const productResult = await pool.request().input("LegacyProductId", sql.Int, Number(legacyProductId)).query("SELECT TOP 1 [Id] FROM [Commerce].[Products] WHERE [LegacyProductId] = @LegacyProductId");
-  const productId = normalizeResult(productResult)[0]?.Id;
+  const product = await findCanonicalProductForLegacy(pool, Number(legacyProductId));
+  const productId = product?.Id;
   if (!productId) return;
   for (const variant of selectedVariants) {
     const sku = String(variant.sku || "").trim().slice(0, 100);
@@ -4324,6 +4267,7 @@ async function loadCjStorefrontContent(pool) {
           cjPid: String(row.Pid || normalized.pid || ""),
           description: normalized.description || "",
           images: normalized.images || [],
+          variants: normalized.variants || [],
           buyerReviews: normalized.buyerReviews || [],
           buyerReviewTotal: normalized.buyerReviewTotal || 0,
         });
@@ -4335,6 +4279,66 @@ async function loadCjStorefrontContent(pool) {
     return contentByProductId;
   } catch (err) {
     console.warn("Unable to load CJ storefront content:", err && err.message ? err.message : err);
+    return new Map();
+  }
+}
+
+// Variants selected during import are persisted in the canonical catalog. Keep
+// the storefront backed by that source as well as the original CJ payload so
+// prices, stock, and the selected variant survive after an import is refreshed.
+async function loadCanonicalProductVariants(pool, pricingMap) {
+  const legacyIds = new Map([...pricingMap].map(([legacyId, pricing]) => [pricing.canonicalProductId, legacyId]));
+  if (!legacyIds.size) return new Map();
+
+  const request = pool.request();
+  const parameters = Array.from(legacyIds.keys(), (id, index) => {
+    const name = `variantProductId${index}`;
+    request.input(name, sql.UniqueIdentifier, id);
+    return `@${name}`;
+  });
+
+  try {
+    const result = await request.query(`
+      SELECT v.[ProductId],
+             v.[Id] AS VariantId,
+             v.[SKU],
+             v.[VariantName],
+             v.[SellingPrice],
+             v.[Currency],
+             v.[AvailableQuantity],
+             vi.[Url] AS VariantImage
+      FROM [Commerce].[ProductVariants] v
+      OUTER APPLY (
+        SELECT TOP 1 [Url]
+        FROM [Commerce].[ProductImages]
+        WHERE [ProductId] = v.[ProductId] AND [VariantId] = v.[Id]
+        ORDER BY [IsPrimary] DESC, [SortOrder], [CreatedAt]
+      ) vi
+      WHERE v.[ProductId] IN (${parameters.join(",")})
+        AND v.[Status] = N'Active'
+      ORDER BY v.[CreatedAt], v.[SKU];
+    `);
+    const variantsByProduct = new Map();
+    for (const row of normalizeResult(result)) {
+      const productId = legacyIds.get(row.ProductId);
+      if (!Number.isInteger(productId)) continue;
+      const variant = {
+        id: String(row.VariantId || ""),
+        sku: String(row.SKU || ""),
+        name: String(row.VariantName || row.SKU || "Variant"),
+        price: numericValue(row.SellingPrice, 0),
+        currency: String(row.Currency || "USD"),
+        stock: numericValue(row.AvailableQuantity, 0),
+        image: String(row.VariantImage || ""),
+      };
+      if (!variant.id || !variant.sku) continue;
+      const current = variantsByProduct.get(productId) || [];
+      current.push(variant);
+      variantsByProduct.set(productId, current);
+    }
+    return variantsByProduct;
+  } catch (error) {
+    console.warn("Unable to load canonical product variants:", error?.message || error);
     return new Map();
   }
 }
@@ -4772,75 +4776,71 @@ router.post("/api/password-reset/reset", async (req, res) => {
 
 // GOOGLE OAUTH
 router.get("/api/auth/google", (req, res) => {
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.status(503).json({ error: "Google sign-in is not configured" });
-  }
-
+  const returnPath = googleReturnPath(req.query?.next);
   try {
-    const state = crypto.randomBytes(32).toString("hex");
-    const redirectUri = getGoogleRedirectUri(req);
-    const authorizationUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-    authorizationUrl.search = new URLSearchParams({
-      client_id: process.env.GOOGLE_CLIENT_ID,
-      redirect_uri: redirectUri,
-      response_type: "code",
-      scope: "openid email profile",
-      state,
-      prompt: "select_account",
-    }).toString();
-
-    res.cookie(GOOGLE_STATE_COOKIE_NAME, state, googleStateCookieOptions());
-    return res.redirect(302, authorizationUrl.toString());
+    const config = googleConfiguration();
+    if (!config) return res.redirect(302, googleErrorPath("google_unavailable", returnPath));
+    const { url, claims } = beginGoogleAuthorization(config, returnPath);
+    signGoogleCookie(res, GOOGLE_STATE_COOKIE, GOOGLE_STATE_PATH, claims);
+    clearGoogleCookie(res, GOOGLE_LINK_COOKIE, GOOGLE_LINK_PATH);
+    return res.redirect(302, url);
   } catch (err) {
-    console.error("/api/auth/google setup error:", err);
-    return res.redirect(302, googleErrorRedirect(req, "google_unavailable"));
+    console.error("/api/auth/google setup error:", err?.message);
+    return res.redirect(302, googleErrorPath("google_unavailable", returnPath));
   }
 });
 
 router.get("/api/auth/google/callback", async (req, res) => {
-  const state = req.query?.state;
-  const savedState = req.cookies?.[GOOGLE_STATE_COOKIE_NAME];
-  res.clearCookie(GOOGLE_STATE_COOKIE_NAME, googleStateCookieOptions(0));
-
-  if (req.query?.error) {
-    return res.redirect(302, googleErrorRedirect(req, "google_cancelled"));
+  const saved = readGoogleCookie(req, GOOGLE_STATE_COOKIE);
+  if (!googleStateMatches(saved?.state, req.query?.state)) {
+    return res.redirect(302, googleErrorPath("google_invalid_state"));
   }
-  if (!hasMatchingOAuthState(savedState, state) || !req.query?.code) {
-    return res.redirect(302, googleErrorRedirect(req, "google_invalid_state"));
-  }
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.redirect(302, googleErrorRedirect(req, "google_unavailable"));
-  }
+  const errorRedirect = (code) => res.redirect(302, googleErrorPath(code, saved.returnPath));
+  clearGoogleCookie(res, GOOGLE_STATE_COOKIE, GOOGLE_STATE_PATH);
 
   try {
-    const profile = await exchangeGoogleCode(String(req.query.code), getGoogleRedirectUri(req));
+    if (req.query.error) {
+      return errorRedirect(req.query.error === "access_denied" ? "google_cancelled" : "google_unavailable");
+    }
+    if (typeof req.query.code !== "string" || !req.query.code) return errorRedirect("google_signin_failed");
+    const config = googleConfiguration();
+    if (!config) return errorRedirect("google_unavailable");
+
+    const profile = await exchangeGoogleCode(req.query.code, config, saved.verifier);
     const pool = await getPool();
     const user = await findOrCreateGoogleUser(pool, profile, getRequestIp(req));
-    if (user.isNew) {
-      await sendNewCustomerEmails({ pool, userId: user.id, email: user.email, name: profile.name || "", emailMarketing: false });
+    if (user.error) {
+      if (user.error === "google_link_required") {
+        signGoogleCookie(res, GOOGLE_LINK_COOKIE, GOOGLE_LINK_PATH, {
+          userId: user.id,
+          email: profile.email,
+          subject: profile.sub,
+        });
+      }
+      return errorRedirect(user.error);
     }
-    if (!JWT_SECRET) {
-      throw new Error("Server misconfiguration: auth secret not configured");
+    if (user.isNew) {
+      await sendNewCustomerEmails({
+        pool, userId: user.id, email: user.email, name: profile.name || "", emailMarketing: false,
+      });
     }
 
-    const { token } = await issueSession(pool, { sub: user.id, email: user.email, role: user.role }, req);
     await mergeGuestCartAfterLogin(req, res, pool, user.id);
+    const { token } = await issueSession(pool, { sub: user.id, email: user.email, role: "customer" }, req);
     res.cookie(CUSTOMER_AUTH_COOKIE_NAME, token, authCookieOptions());
-    res.clearCookie(ADMIN_AUTH_COOKIE_NAME, clearCookieOptions());
     res.clearCookie(LEGACY_AUTH_COOKIE_NAME, clearCookieOptions());
-    return res.redirect(302, `${getFrontendOrigin(req)}/account`);
+    return res.redirect(302, googleReturnPath(saved.returnPath) || "/account");
   } catch (err) {
-    console.error("/api/auth/google/callback error:", err && err.stack ? err.stack : err);
-    const errorCode = /administrator accounts/i.test(err?.message || "")
-      ? "google_admin_not_allowed"
-      : "google_signin_failed";
-    return res.redirect(302, googleErrorRedirect(req, errorCode));
+    const missingSchema = Number(err?.number) === 208 && /GoogleIdentities/i.test(err?.message || "");
+    const reason = missingSchema ? "migration_022_required" : err?.code || err?.cause || err?.name;
+    console.error("/api/auth/google/callback error:", reason);
+    return errorRedirect(missingSchema ? "google_unavailable" : "google_signin_failed");
   }
 });
 
 // LOGIN
 async function handleLogin(req, res, expectedRoleOverride = null) {
-  const { email, password, expectedRole } = req.body || {};
+  const { email, password, expectedRole, linkGoogle } = req.body || {};
   const desiredRole = expectedRoleOverride || expectedRole;
   const clientIp = getRequestIp(req);
   const normalizedEmail = normalizeResetEmail(email);
@@ -4877,6 +4877,18 @@ async function handleLogin(req, res, expectedRoleOverride = null) {
     if (!validDesiredRole || !roleAllowed) {
       return res.status(403).json({ error: "Role not permitted for this login" });
     }
+    if (!JWT_SECRET) {
+      console.error('/api/login error: JWT_SECRET is not set');
+      return res.status(500).json({ error: 'Server misconfiguration: auth secret not configured' });
+    }
+
+    if (linkGoogle === true) {
+      const pending = readGoogleCookie(req, GOOGLE_LINK_COOKIE);
+      if (!pending) return res.status(409).json({ error: "Google sign-in expired. Start it again to connect your account." });
+      if (expectedRoleOverride || normalizedDesiredRole !== "user" || !(await linkGoogleAfterPassword(pool, user, pending))) {
+        return res.status(409).json({ error: "Could not connect Google to this Viva account. Try Google sign-in again or use email only." });
+      }
+    }
 
     // An administrator may also use the customer portal. The resulting JWT is
     // deliberately customer-scoped even though it belongs to the admin's
@@ -4898,12 +4910,6 @@ async function handleLogin(req, res, expectedRoleOverride = null) {
       await updateReq.query(`UPDATE User_tbl SET ${setClauses.join(", ")} WHERE UserID = @UserId`);
     }
 
-    // Ensure JWT secret is configured
-    if (!JWT_SECRET) {
-        console.error('/api/login error: JWT_SECRET is not set');
-      return res.status(500).json({ error: 'Server misconfiguration: auth secret not configured' })
-    }
-
     // Sign JWT (use the actual PK column name)
     if (sessionRole === "customer") {
       await mergeGuestCartAfterLogin(req, res, pool, user.UserID);
@@ -4920,6 +4926,7 @@ async function handleLogin(req, res, expectedRoleOverride = null) {
     ? ADMIN_AUTH_COOKIE_NAME
     : CUSTOMER_AUTH_COOKIE_NAME;
   res.cookie(sessionCookieName, token, authCookieOptions());
+  if (linkGoogle === true) clearGoogleCookie(res, GOOGLE_LINK_COOKIE, GOOGLE_LINK_PATH);
   // Keep the staff and customer portal sessions separate so staff can use both portals.
   res.clearCookie(LEGACY_AUTH_COOKIE_NAME, clearCookieOptions());
   // For SPA clients, return JSON rather than performing a server-side redirect.
@@ -5929,19 +5936,20 @@ async function hydrateCart(pool, cart) {
   const products = await loadProductsByIds(pool, cart.map((item) => item.productId));
   return cart.map((item) => {
     const product = products.get(Number(item.productId));
-    const price = Number(product?.salePrice ?? product?.price ?? item.price) || 0;
+    const hasVariant = Boolean(item.variantId || item.variantName);
+    const price = hasVariant ? (Number(item.price) || 0) : (Number(product?.salePrice ?? product?.price ?? item.price) || 0);
     return {
       ...item,
       title: product?.name ?? item.title ?? "Item",
       category: product?.category ?? item.category ?? "Collection",
       brand: product?.brand ?? item.brand ?? configuredStoreName(),
-      sku: product?.sku ?? item.sku ?? product?.id ?? item.productId,
+      sku: hasVariant ? (item.sku ?? product?.sku ?? product?.id ?? item.productId) : (product?.sku ?? item.sku ?? product?.id ?? item.productId),
       price,
       salePrice: Number(product?.salePrice ?? price) || price,
       buyPrice: product?.buyPrice ?? item.buyPrice ?? null,
       unitProfit: product?.unitProfit ?? null,
       originalPrice: product?.originalPrice ?? item.originalPrice ?? null,
-      image: product?.img ?? item.image ?? "",
+      image: hasVariant ? (item.image ?? product?.img ?? "") : (product?.img ?? item.image ?? ""),
       stock: product?.stock ?? null,
     };
   });
@@ -5988,10 +5996,55 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
       return res.status(404).json({ error: "Product not found" });
     }
 
+    let selected = {
+      variantId: null,
+      variantName: "",
+      sku: product.sku,
+      price: product.price,
+      salePrice: product.salePrice,
+      buyPrice: product.buyPrice,
+      originalPrice: product.originalPrice,
+      image: product.img || "",
+    };
+    const requestedSku = String(req.body?.sku || "").trim();
+    if (requestedSku && product.canonicalProductId) {
+      const variantResult = await pool.request()
+        .input("CanonicalProductId", sql.UniqueIdentifier, product.canonicalProductId)
+        .input("SKU", sql.NVarChar(100), requestedSku)
+        .query(`
+          SELECT TOP 1 v.[Id] AS VariantId, v.[VariantName], v.[SKU],
+                 v.[SellingPrice], v.[CostPrice], v.[AvailableQuantity],
+                 vi.[Url] AS VariantImage
+          FROM [Commerce].[Products] p
+          INNER JOIN [Commerce].[ProductVariants] v ON v.[ProductId] = p.[Id]
+          OUTER APPLY (
+            SELECT TOP 1 [Url]
+            FROM [Commerce].[ProductImages]
+            WHERE [ProductId] = p.[Id] AND [VariantId] = v.[Id]
+            ORDER BY [IsPrimary] DESC, [SortOrder], [CreatedAt]
+          ) vi
+          WHERE p.[Id] = @CanonicalProductId
+            AND v.[SKU] = @SKU AND v.[Status] = N'Active';
+        `);
+      const variant = normalizeResult(variantResult)[0];
+      if (variant) {
+        selected = {
+          variantId: String(variant.VariantId),
+          variantName: String(variant.VariantName || variant.SKU),
+          sku: String(variant.SKU),
+          price: numericValue(variant.SellingPrice, product.price),
+          salePrice: numericValue(variant.SellingPrice, product.salePrice),
+          buyPrice: numericValue(variant.CostPrice, product.buyPrice),
+          originalPrice: product.originalPrice,
+          image: String(variant.VariantImage || product.img || ""),
+        };
+      }
+    }
+
     const state = await mutateCartState(pool, req.checkoutUserId, (current) => {
       const cart = [...current.cart];
       const id = productId.toString();
-      const existing = cart.find((item) => String(item.productId) === id);
+      const existing = cart.find((item) => String(item.productId) === id && String(item.variantId || "") === String(selected.variantId || ""));
       if (existing && existing.quantity + qty > MAX_CART_QUANTITY) {
         const error = new Error(`Quantity cannot exceed ${MAX_CART_QUANTITY}`);
         error.code = "CART_QUANTITY_LIMIT";
@@ -5999,28 +6052,32 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
       }
       if (existing) Object.assign(existing, {
         quantity: existing.quantity + qty,
-        price: product.price,
+        variantId: selected.variantId,
+        variantName: selected.variantName,
+        price: selected.price,
         title: product.name,
         category: product.category,
         brand: product.brand,
-        sku: product.sku,
-        salePrice: product.salePrice,
-        buyPrice: product.buyPrice,
-        originalPrice: product.originalPrice,
-        image: product.img || existing.image,
+        sku: selected.sku,
+        salePrice: selected.salePrice,
+        buyPrice: selected.buyPrice,
+        originalPrice: selected.originalPrice,
+        image: selected.image || existing.image,
       });
       else cart.push({
         productId: id,
+        variantId: selected.variantId,
+        variantName: selected.variantName,
         title: product.name,
         category: product.category,
         brand: product.brand,
-        sku: product.sku,
-        price: product.price,
-        salePrice: product.salePrice,
-        buyPrice: product.buyPrice,
-        originalPrice: product.originalPrice,
+        sku: selected.sku,
+        price: selected.price,
+        salePrice: selected.salePrice,
+        buyPrice: selected.buyPrice,
+        originalPrice: selected.originalPrice,
         quantity: qty,
-        image: product.img || "",
+        image: selected.image,
       });
       return { ...current, cart };
     });
@@ -6949,11 +7006,17 @@ router.post("/api/cj/import", requireIntegrationsManage, async (req, res) => {
     if (!cjData || !normalizeCjProductData(cjData, pid)) {
       return res.status(404).json({ error: "Unable to find CJ product" });
     }
-    const product = await insertOrUpdateCjProduct(pool, pid, salePrice, cjData, buyPrice);
-    await persistSelectedCjVariants(pool, product.id, selectedVariants, { salePrice, buyPrice });
-
-    if (!product) {
-      return res.status(500).json({ error: "Unable to import CJ product" });
+    const transaction = pool.transaction();
+    await transaction.begin();
+    let product;
+    try {
+      product = await insertOrUpdateCjProduct(transaction, pid, salePrice, cjData, buyPrice);
+      if (!product?.id) throw new Error("CJ import did not return a product ID");
+      await persistSelectedCjVariants(transaction, product.id, selectedVariants, { salePrice, buyPrice });
+      await transaction.commit();
+    } catch (error) {
+      await transaction.rollback().catch(() => {});
+      throw error;
     }
 
     // The local import is intentionally completed before the CJ store sync.
@@ -7365,6 +7428,7 @@ router.get("/api/shop", async (req, res) => {
       loadCanonicalProductPricing(pool, rows.map((row) => row.PID ?? row.id)),
       loadCjStorefrontContent(pool),
     ]);
+    const canonicalVariantsMap = await loadCanonicalProductVariants(pool, pricingMap);
 
     const products = rows.map((row) => {
       const numericRowId = Number(row.PID ?? row.id);
@@ -7379,9 +7443,19 @@ router.get("/api/shop", async (req, res) => {
           product.cjPid = cjContent.cjPid;
           product.buyerReviews = cjContent.buyerReviews;
           product.buyerReviewTotal = cjContent.buyerReviewTotal;
+          const rawVariants = cjContent.variants || [];
+          const canonicalVariants = canonicalVariantsMap.get(numericId) || [];
+          product.variants = canonicalVariants.length
+            ? canonicalVariants.map((variant) => {
+              const rawVariant = rawVariants.find((item) => String(item.sku || "").toLowerCase() === variant.sku.toLowerCase());
+              return { ...variant, image: variant.image || rawVariant?.image || "" };
+            })
+            : rawVariants;
           if (cjContent.description) {
             product.description = cjContent.description;
           }
+        } else {
+          product.variants = canonicalVariantsMap.get(numericId) || [];
         }
       } else {
         product.images = [];

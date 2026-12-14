@@ -1,5 +1,5 @@
-import { proxyRequest } from "../../../lib/backendProxy";
+import { proxyGoogleRequest } from "./proxy";
 
 export async function GET(request) {
-  return proxyRequest(request, ["api", "auth", "google"]);
+  return proxyGoogleRequest(request);
 }

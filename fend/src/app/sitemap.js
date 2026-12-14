@@ -29,14 +29,13 @@ async function loadCatalog() {
     });
     if (!response.ok) return [];
     const data = await response.json();
-    return Array.isArray(data) ? data : [];
+    return Array.isArray(data) ? data.filter((row) => row && typeof row === "object" && !Array.isArray(row)) : [];
   } catch (_error) {
     return [];
   }
 }
 
 export default async function sitemap() {
-  const now = new Date();
   const site = await getSiteSettingsServer();
   const siteUrl = siteUrlFor(site);
   const catalog = await loadCatalog();
@@ -63,33 +62,30 @@ export default async function sitemap() {
     "/shipping-policy",
     "/return-refund-policy",
     "/payment-security",
-    "/order-confirmation",
   ];
 
-  return [
+  const entries = [
     ...staticPages.map((path) => ({
       url: `${siteUrl}${path}`,
-      lastModified: now,
       changeFrequency: path === "" || path === "/shop" || path === "/blog" ? "daily" : "monthly",
       priority: path === "" ? 1 : path === "/shop" ? 0.9 : 0.7,
     })),
     ...categories.map((category) => ({
       url: `${siteUrl}/category/${encodeURIComponent(category)}`,
-      lastModified: now,
       changeFrequency: "weekly",
       priority: 0.8,
     })),
     ...products.map((slug) => ({
       url: `${siteUrl}/product/${encodeURIComponent(slug)}`,
-      lastModified: now,
       changeFrequency: "weekly",
       priority: 0.8,
     })),
     ...posts.map((slug) => ({
       url: `${siteUrl}/blog/${encodeURIComponent(slug)}`,
-      lastModified: now,
       changeFrequency: "monthly",
       priority: 0.7,
     })),
   ];
+
+  return [...new Map(entries.map((entry) => [entry.url, entry])).values()];
 }

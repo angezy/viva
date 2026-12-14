@@ -98,12 +98,9 @@ function getProductCategory(product) {
   return String(product?.category || product?.Category || "").trim();
 }
 
-export default function Header({ initialHeader = null, initialChrome = null, disableNav = false }) {
+export default function Header({ initialHeader = null, initialChrome = null, preview = false }) {
   const router = useRouter();
-  const [header, setHeader] = useState(initialHeader || initialChrome?.header || DEFAULT_HEADER);
-  const [chrome, setChrome] = useState(initialChrome);
-  const [loading, setLoading] = useState(false);
-  const [fadeIn, setFadeIn] = useState(true);
+  const [publishedChrome, setPublishedChrome] = useState(null);
   const [session, setSession] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -124,25 +121,14 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   const siteSettings = useSiteSettings();
 
   useEffect(() => {
-    queueMicrotask(() => {
-      setHeader(initialHeader || initialChrome?.header || DEFAULT_HEADER);
-      setLoading(false);
-      setFadeIn(true);
-    });
-  }, [initialHeader, initialChrome]);
-
-  useEffect(() => {
-    if (initialChrome) {
-      queueMicrotask(() => setChrome(initialChrome));
-      return undefined;
-    }
+    if (initialChrome) return undefined;
 
     let active = true;
     fetchSiteChrome()
-      .then((data) => active && setChrome(data && typeof data === "object" ? data : DEFAULT_SITE_CHROME))
+      .then((data) => active && setPublishedChrome(data && typeof data === "object" ? data : DEFAULT_SITE_CHROME))
       .catch((error) => {
         console.error("Error fetching site chrome:", error);
-        if (active) setChrome(DEFAULT_SITE_CHROME);
+        if (active) setPublishedChrome(DEFAULT_SITE_CHROME);
       });
 
     return () => {
@@ -176,6 +162,7 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   }, []);
 
   useEffect(() => {
+    if (preview) return undefined;
     let active = true;
     let latestRequest = 0;
 
@@ -200,7 +187,7 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
       active = false;
       window.removeEventListener("weluxo:session-updated", handleSessionUpdated);
     };
-  }, []);
+  }, [preview]);
 
   useEffect(() => () => {
     if (aboutCloseTimer.current) window.clearTimeout(aboutCloseTimer.current);
@@ -208,6 +195,7 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   }, []);
 
   useEffect(() => {
+    if (preview) return undefined;
     const handleCartUpdated = (event) => {
       const data = event.detail || {};
       setCartItems(Array.isArray(data.items) ? data.items : []);
@@ -217,8 +205,10 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
 
     window.addEventListener("weluxo:cart-updated", handleCartUpdated);
     return () => window.removeEventListener("weluxo:cart-updated", handleCartUpdated);
-  }, []);
+  }, [preview]);
 
+  const chrome = initialChrome || publishedChrome;
+  const header = initialHeader || initialChrome?.header || DEFAULT_HEADER;
   const displayHeader = header && typeof header === "object" ? { ...DEFAULT_HEADER, ...header } : DEFAULT_HEADER;
   const headerCopy = {
     ...DEFAULT_SITE_CHROME.header,
@@ -228,7 +218,8 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   };
   const displayCategoryLinks = catalogCategories;
   const hasCategories = displayCategoryLinks.length > 0;
-  const displayAboutLinks = Array.isArray(headerCopy.aboutLinks) ? headerCopy.aboutLinks : aboutLinks;
+  const displayAboutLinks = (Array.isArray(headerCopy.aboutLinks) ? headerCopy.aboutLinks : aboutLinks)
+    .filter((item) => typeof item?.label === "string" && item.label.trim() && typeof item?.href === "string" && item.href.trim());
   const brandName = siteSettings.siteName || displayHeader.Name || process.env.NEXT_PUBLIC_STORE_NAME || "Your Store";
   const brandTagline = siteSettings.siteTagline || "Move with intent";
 
@@ -239,7 +230,6 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   const shopOpen = Boolean(shopAnchor);
 
   const openAboutMenu = (event) => {
-    if (disableNav) return;
     if (aboutCloseTimer.current) window.clearTimeout(aboutCloseTimer.current);
     setAccountAnchor(null);
     setShopAnchor(null);
@@ -274,7 +264,6 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   };
 
   const openShopMenu = (event) => {
-    if (disableNav) return;
     if (shopCloseTimer.current) window.clearTimeout(shopCloseTimer.current);
     setAccountAnchor(null);
     setAboutAnchor(null);
@@ -309,11 +298,7 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   };
 
   const handleNav = () => (event) => {
-    if (disableNav) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
+    if (preview) event.preventDefault();
     setMobileOpen(false);
     setCartAnchor(null);
     setAccountAnchor(null);
@@ -323,7 +308,7 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
 
   const handleSignOut = async (event) => {
     event.preventDefault();
-    if (disableNav) return;
+    if (preview) return;
     setAccountAnchor(null);
     await endLiveChatSession();
     await fetch("/api/auth/signout?role=customer", { method: "POST" });
@@ -334,7 +319,7 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
 
   const submitSearch = (event) => {
     event.preventDefault();
-    if (disableNav) return;
+    if (preview) return;
     const query = searchQuery.trim();
     router.push(query ? `/shop?search=${encodeURIComponent(query)}` : "/shop");
     setMobileOpen(false);
@@ -355,9 +340,8 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   };
 
   const handleCartClick = (event) => {
-    if (disableNav) return;
     setCartAnchor(event.currentTarget);
-    loadCart();
+    if (!preview) loadCart();
   };
 
   const handleRemoveCartItem = async (productId) => {
@@ -390,12 +374,12 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
     }
   };
 
-  const logo = loading ? (
-    <Skeleton variant="text" width={145} height={42} />
-  ) : (
-    <Fade in={fadeIn} timeout={450}>
+  const breakpoint = (size) => preview ? `@${size}/header-preview` : size;
+
+  const logo = (
+    <Fade in timeout={450}>
       <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-        <Typography className="header-brand-name" sx={{ color: "var(--color-primary)", fontWeight: 950, fontSize: { xs: 24, md: 28 }, lineHeight: 1, letterSpacing: "-0.045em" }}>
+        <Typography className="header-brand-name" sx={{ color: "var(--color-primary)", fontWeight: 950, fontSize: { [breakpoint("xs")]: 24, [breakpoint("md")]: 28 }, lineHeight: 1, letterSpacing: "-0.045em" }}>
           {brandName}
         </Typography>
         <Typography sx={{ mt: 0.6, color: "var(--color-text-primary)", fontSize: 10, lineHeight: 1, letterSpacing: "0.18em", fontWeight: 800 }}>
@@ -406,43 +390,52 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
   );
 
   return (
-    <Box component="header" sx={{ position: "sticky", top: 0, zIndex: (theme) => theme.zIndex.appBar, bgcolor: "#ffffff", color: "var(--color-text-primary)", borderBottom: "1px solid var(--color-border)" }}>
-      <Box sx={{ bgcolor: "var(--color-primary)", color: "white", px: { xs: 2, md: 4 }, py: 0.8 }}>
+    <>
+      {!preview && <Box aria-hidden="true" sx={{ height: { xs: 100, md: 163 } }} />}
+      <Box component={preview ? "div" : "header"} sx={{
+        ...(preview ? { container: "header-preview / inline-size" } : {
+          position: "fixed", top: 0, left: 0, right: 0,
+          zIndex: (theme) => theme.zIndex.modal + 1,
+        }),
+        width: "100%", isolation: "isolate", bgcolor: "#ffffff", color: "var(--color-text-primary)",
+        borderBottom: "1px solid var(--color-border)",
+      }}>
+      <Box sx={{ bgcolor: "var(--color-primary)", color: "white", px: { [breakpoint("xs")]: 2, [breakpoint("md")]: 4 }, py: 0.8 }}>
         <Stack direction="row" justifyContent="center" alignItems="center" spacing={1} sx={{ fontSize: 12, letterSpacing: "0.02em" }}>
           <LocalShippingOutlined sx={{ fontSize: 16, color: "var(--color-accent)" }} />
           <Typography component="span" sx={{ fontSize: "inherit", fontWeight: 650 }}>{headerCopy.announcementShipping}</Typography>
-          <Box component="span" sx={{ display: { xs: "none", sm: "inline" }, color: "rgba(255,255,255,0.46)" }}>{headerCopy.announcementSeparator}</Box>
-          <Typography component="span" sx={{ display: { xs: "none", sm: "inline" }, fontSize: "inherit", color: "rgba(255,255,255,0.78)" }}>{headerCopy.announcementSupport}</Typography>
+          <Box component="span" sx={{ display: { [breakpoint("xs")]: "none", [breakpoint("sm")]: "inline" }, color: "rgba(255,255,255,0.46)" }}>{headerCopy.announcementSeparator}</Box>
+          <Typography component="span" sx={{ display: { [breakpoint("xs")]: "none", [breakpoint("sm")]: "inline" }, fontSize: "inherit", color: "rgba(255,255,255,0.78)" }}>{headerCopy.announcementSupport}</Typography>
         </Stack>
       </Box>
 
-      <AppBar position="static" elevation={0} color="transparent" sx={{ color: "inherit", bgcolor: "white" }}>
-        <Toolbar sx={{ minHeight: { xs: 68, md: 82 }, px: { xs: 1.5, sm: 3, md: 5 }, gap: { xs: 1, md: 3 } }}>
-          <IconButton onClick={() => setMobileOpen(true)} aria-label="Open navigation" sx={{ display: { md: "none" }, color: "var(--color-text-primary)" }}>
+      <AppBar component="div" position="static" elevation={0} color="transparent" sx={{ color: "inherit", bgcolor: "#ffffff", opacity: 1 }}>
+        <Toolbar sx={{ minHeight: { [breakpoint("xs")]: 68, [breakpoint("md")]: 82 }, px: { [breakpoint("xs")]: 1.5, [breakpoint("sm")]: 3, [breakpoint("md")]: 5 }, gap: { [breakpoint("xs")]: 1, [breakpoint("md")]: 3 } }}>
+          <IconButton onClick={() => setMobileOpen(true)} aria-label="Open navigation" sx={{ display: { [breakpoint("md")]: "none" }, color: "var(--color-text-primary)" }}>
             <MenuIcon />
           </IconButton>
 
-          <Box component={Link} href="/" onClick={handleNav("/")} sx={{ ...headerLinkSx, display: "flex", alignItems: "center", gap: 1.25, minWidth: { xs: "auto", md: 170 }, flexShrink: 0, color: "var(--color-text-primary)" }}>
+          <Box component={Link} href="/" onClick={handleNav("/")} sx={{ ...headerLinkSx, display: "flex", alignItems: "center", gap: 1.25, minWidth: { [breakpoint("xs")]: "auto", [breakpoint("md")]: 170 }, flexShrink: 0, color: "var(--color-text-primary)" }}>
             {logo}
 
           </Box>
 
-          <Box component="form" onSubmit={submitSearch} sx={{ display: { xs: "none", md: "flex" }, alignItems: "center", flex: 1, maxWidth: 620, bgcolor: "var(--color-surface-muted)", border: "1px solid var(--color-border)", borderRadius: 999, px: 1.5, py: 0.25, transition: "border-color 160ms ease, box-shadow 160ms ease", "&:focus-within": { borderColor: "var(--color-primary)", boxShadow: "0 0 0 4px color-mix(in srgb, var(--color-primary) 12%, transparent)" } }}>
+          <Box component="form" onSubmit={submitSearch} sx={{ display: { [breakpoint("xs")]: "none", [breakpoint("md")]: "flex" }, alignItems: "center", flex: 1, maxWidth: 620, bgcolor: "var(--color-surface-muted)", border: "1px solid var(--color-border)", borderRadius: 999, px: 1.5, py: 0.25, transition: "border-color 160ms ease, box-shadow 160ms ease", "&:focus-within": { borderColor: "var(--color-primary)", boxShadow: "0 0 0 4px color-mix(in srgb, var(--color-primary) 12%, transparent)" } }}>
             <Search sx={{ color: "#6d8174", mr: 1 }} />
             <InputBase value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={headerCopy.searchPlaceholder} inputProps={{ "aria-label": headerCopy.searchPlaceholder }} sx={{ flex: 1, color: "#17352a", fontSize: 14 }} />
             <Button type="submit" size="small" sx={{ ...headerLinkSx, minWidth: 0, px: 2, borderRadius: 999, color: "var(--color-primary)", fontWeight: 800, textTransform: "none" }}>{headerCopy.searchButtonLabel}</Button>
           </Box>
 
-          <Stack direction="row" alignItems="center" spacing={{ xs: 0, sm: 0.5 }} sx={{ ml: "auto" }}>
-            <Button component={Link} href="/tracking" onClick={handleNav("/tracking")} startIcon={<LocalShippingOutlined />} sx={{ ...headerLinkSx, display: { xs: "none", lg: "flex" }, color: "var(--color-text-secondary)", textTransform: "none", fontWeight: 750, whiteSpace: "nowrap" }}>{headerCopy.trackOrderLabel}</Button>
+          <Stack direction="row" alignItems="center" sx={{ ml: "auto", gap: { [breakpoint("xs")]: 0, [breakpoint("sm")]: 0.5 } }}>
+            <Button component={Link} href="/tracking" onClick={handleNav("/tracking")} startIcon={<LocalShippingOutlined />} sx={{ ...headerLinkSx, display: { [breakpoint("xs")]: "none", [breakpoint("lg")]: "flex" }, color: "var(--color-text-secondary)", textTransform: "none", fontWeight: 750, whiteSpace: "nowrap" }}>{headerCopy.trackOrderLabel}</Button>
             <Tooltip title={session ? headerCopy.accountTooltip : headerCopy.signInTooltip}>
-              <IconButton onClick={(event) => { if (disableNav) return; setShopAnchor(null); setAboutAnchor(null); setAccountAnchor(event.currentTarget); }} aria-label={session ? headerCopy.accountLabel : headerCopy.signInLabel} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", "&:hover": { color: "var(--color-link-hover)", bgcolor: "var(--color-primary-soft)" } }}>
+              <IconButton onClick={(event) => { setShopAnchor(null); setAboutAnchor(null); setAccountAnchor(event.currentTarget); }} aria-label={session ? headerCopy.accountLabel : headerCopy.signInLabel} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", "&:hover": { color: "var(--color-link-hover)", bgcolor: "var(--color-primary-soft)" } }}>
                 <AccountCircleOutlined />
               </IconButton>
             </Tooltip>
-            <Button component={Link} href={session ? "/account" : "/signin"} onClick={handleNav(session ? "/account" : "/signin")} sx={{ ...headerLinkSx, display: { xs: "none", lg: "flex" }, color: "var(--color-text-secondary)", textTransform: "none", fontWeight: 800, px: 0.5 }}>{session ? headerCopy.accountLabel : headerCopy.signInLabel}</Button>
+            <Button component={Link} href={session ? "/account" : "/signin"} onClick={handleNav(session ? "/account" : "/signin")} sx={{ ...headerLinkSx, display: { [breakpoint("xs")]: "none", [breakpoint("lg")]: "flex" }, color: "var(--color-text-secondary)", textTransform: "none", fontWeight: 800, px: 0.5 }}>{session ? headerCopy.accountLabel : headerCopy.signInLabel}</Button>
             <Tooltip title={headerCopy.cartTooltip}>
-              <IconButton onClick={handleCartClick} aria-label={`Open cart${cartCount ? `, ${cartCount} items` : ""}`} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", ml: { sm: 0.5 }, "&:hover": { color: "var(--color-link-hover)", bgcolor: "var(--color-primary-soft)" } }}>
+              <IconButton onClick={handleCartClick} aria-label={`Open cart${cartCount ? `, ${cartCount} items` : ""}`} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", ml: { [breakpoint("sm")]: 0.5 }, "&:hover": { color: "var(--color-link-hover)", bgcolor: "var(--color-primary-soft)" } }}>
                 <Badge badgeContent={cartCount || null} color="secondary" max={99} overlap="circular">
                   <ShoppingBagOutlined />
                 </Badge>
@@ -451,16 +444,15 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
           </Stack>
         </Toolbar>
 
-          <Box component="nav" aria-label="Primary navigation" sx={{ display: { xs: "none", md: "flex" }, alignItems: "center", justifyContent: "center", gap: 0.5, borderTop: "1px solid var(--color-border)", px: 3, minHeight: 49 }}>
+          <Box component="nav" aria-label="Primary navigation" sx={{ display: { [breakpoint("xs")]: "none", [breakpoint("md")]: "flex" }, alignItems: "center", justifyContent: "center", gap: 0.5, borderTop: "1px solid var(--color-border)", px: 3, minHeight: 49 }}>
           <Button component={Link} href="/shop" onClick={handleNav("/shop")} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", textTransform: "none", fontWeight: 850, px: 2 }}>{headerCopy.shopAllLabel}</Button>
           <Button component={Link} href="/shop#trending-collection" onClick={handleNav("/shop#trending-collection")} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", textTransform: "none", fontWeight: 700, px: 2 }}>{headerCopy.trendingLabel}</Button>
-          {hasCategories && <Button onMouseEnter={handleShopMouseEnter} onMouseLeave={handleShopMouseLeave} onFocus={openShopMenu} onClick={openShopMenu} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") openShopMenu(event); }} endIcon={<ExpandMore sx={{ fontSize: 17 }} />} aria-haspopup="menu" aria-expanded={shopOpen ? "true" : undefined} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", textTransform: "none", fontWeight: 700, px: 2 }}>{headerCopy.categoriesLabel}</Button>}
+          {hasCategories && <Button onMouseEnter={handleShopMouseEnter} onMouseLeave={handleShopMouseLeave} onClick={openShopMenu} endIcon={<ExpandMore sx={{ fontSize: 17 }} />} aria-haspopup="menu" aria-expanded={shopOpen ? "true" : undefined} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", textTransform: "none", fontWeight: 700, px: 2 }}>{headerCopy.categoriesLabel}</Button>}
           <Button component={Link} href="/blog" onClick={handleNav("/blog")} sx={{ ...headerLinkSx, color: "var(--color-text-primary)", textTransform: "none", fontWeight: 700, px: 2 }}>{headerCopy.blogLabel}</Button>
           <Button
             onMouseEnter={handleAboutMouseEnter}
             onMouseLeave={handleAboutMouseLeave}
-            onFocus={openAboutMenu}
-            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") openAboutMenu(event); }}
+            onClick={openAboutMenu}
             endIcon={<ExpandMore sx={{ fontSize: 17 }} />}
             aria-haspopup="menu"
             aria-expanded={aboutOpen ? "true" : undefined}
@@ -573,5 +565,6 @@ export default function Header({ initialHeader = null, initialChrome = null, dis
         </Box>
       </Drawer>
     </Box>
+    </>
   );
 }

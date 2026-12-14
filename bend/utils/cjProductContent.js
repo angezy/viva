@@ -8,6 +8,15 @@ const IMAGE_FIELDS = [
   "detailImageList", "variantImage", "variantImageUrl", "variantList", "variants",
 ];
 
+function resolveCjProductName(reference, ...products) {
+  const names = [
+    ...products.flatMap((product) => [product?.productNameEn, product?.nameEn, product?.nameen]),
+    ...products.flatMap((product) => [product?.name, product?.title, product?.productName]),
+  ];
+  const name = names.find((value) => typeof value === "string" && value.trim() && !/\p{Script=Han}/u.test(value));
+  return name?.trim() || `CJ Product ${reference}`;
+}
+
 function normalizeCjImageUrl(value) {
   if (typeof value !== "string") return "";
   const input = value.trim();
@@ -83,4 +92,4 @@ function sanitizeCjDescription(value) {
     .trim();
 }
 
-module.exports = { extractCjImageUrls, sanitizeCjDescription };
+module.exports = { extractCjImageUrls, resolveCjProductName, sanitizeCjDescription };

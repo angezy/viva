@@ -158,7 +158,7 @@ export default function IntegrationsPage() {
         <Stack direction="row" spacing={1} alignItems="center">
           <Chip label={`${readyCount}/${groups.length || 0} ready`} color="success" variant="outlined" />
           {missingCount > 0 && <Chip label={`${missingCount} need setup`} color="warning" variant="outlined" />}
-          <Button variant="outlined" onClick={() => load()} disabled={loading || refreshing} startIcon={refreshing ? <CircularProgress size={17} /> : <RefreshOutlinedIcon />} sx={{ textTransform: "none", borderRadius: 2 }}>{refreshing ? "Refreshing" : "Refresh"}</Button>
+          <Button variant="outlined" onClick={() => load()} disabled={loading || refreshing} startIcon={<RefreshOutlinedIcon />} sx={{ textTransform: "none", borderRadius: 2 }}>{refreshing ? "Refreshing" : "Refresh"}</Button>
         </Stack>
       </Stack>
 
@@ -191,7 +191,7 @@ export default function IntegrationsPage() {
                   </Stack>)}</Stack>
                   <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 2 }}>
                     <Button fullWidth variant="outlined" onClick={() => openEditor(group)} startIcon={<EditOutlinedIcon />} sx={{ borderRadius: 2, textTransform: "none", fontWeight: 750 }}>Edit configuration</Button>
-                    {group.id === "hypersku" && <Button fullWidth variant="contained" onClick={testHyperSku} disabled={testing} startIcon={testing ? <CircularProgress size={17} color="inherit" /> : <LocalShippingOutlinedIcon />} sx={{ borderRadius: 2, textTransform: "none", fontWeight: 750 }}>{testing ? "Testing..." : "Test API"}</Button>}
+                    {group.id === "hypersku" && <Button fullWidth variant="contained" onClick={testHyperSku} disabled={testing} startIcon={<LocalShippingOutlinedIcon />} sx={{ borderRadius: 2, textTransform: "none", fontWeight: 750 }}>{testing ? "Testing..." : "Test API"}</Button>}
                   </Stack>
                 </CardContent>
               </Card>
@@ -208,7 +208,7 @@ export default function IntegrationsPage() {
             const isVisible = Boolean(visible[field.key]);
             return <Box key={field.key}><TextField fullWidth label={field.label} type={field.type === "secret" && !isVisible ? "password" : field.type === "number" ? "number" : "text"} value={drafts[field.key] ?? ""} onChange={(event) => updateDraft(field.key, event.target.value)} placeholder={field.type === "secret" ? (field.configured ? "Enter a new value or leave blank" : "Enter value") : ""} helperText={`${field.key}${field.type === "secret" ? " · secret is masked" : ""}`} disabled={saving || clears[field.key]} multiline={field.key.includes("GREETING") || field.key.includes("FALLBACK") || field.key.includes("ERROR")} minRows={3} InputProps={field.type === "secret" ? { endAdornment: <InputAdornment position="end"><IconButton aria-label={isVisible ? `Hide ${field.label}` : `Show ${field.label}`} onClick={() => setVisible((current) => ({ ...current, [field.key]: !isVisible }))} edge="end" disabled={saving}>{isVisible ? <VisibilityOffOutlinedIcon /> : <VisibilityOutlinedIcon />}</IconButton></InputAdornment> } : undefined} />{field.type === "secret" && field.configured && <FormControlLabel control={<Checkbox size="small" checked={Boolean(clears[field.key])} onChange={(event) => { setClears((current) => ({ ...current, [field.key]: event.target.checked })); if (event.target.checked) setDrafts((current) => ({ ...current, [field.key]: "" })); }} disabled={saving} />} label={<Typography sx={{ fontSize: 12, color: "#64748b" }}>Clear existing value</Typography>} />}</Box>;
           })}</Stack></DialogContent>
-          <DialogActions sx={{ p: 2 }}><Button onClick={() => setEditing(null)} disabled={saving} sx={{ textTransform: "none" }}>Cancel</Button><Button type="submit" variant="contained" disabled={saving} startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <EditOutlinedIcon />} sx={{ textTransform: "none", borderRadius: 2, fontWeight: 800 }}>{saving ? "Saving..." : "Save changes"}</Button></DialogActions>
+          <DialogActions sx={{ p: 2 }}><Button onClick={() => setEditing(null)} disabled={saving} sx={{ textTransform: "none" }}>Cancel</Button><Button type="submit" variant="contained" disabled={saving} startIcon={<EditOutlinedIcon />} sx={{ textTransform: "none", borderRadius: 2, fontWeight: 800 }}>{saving ? "Saving..." : "Save changes"}</Button></DialogActions>
         </Box>}
       </Dialog>
     </Box>

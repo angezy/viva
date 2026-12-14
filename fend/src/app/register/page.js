@@ -12,7 +12,6 @@ import Typography from '@mui/material/Typography'
 import Box from '@mui/material/Box'
 import Container from '@mui/material/Container'
 import Alert from '@mui/material/Alert'
-import CircularProgress from '@mui/material/CircularProgress'
 import { toast } from '../lib/notifications'
 import styles from './register.module.css'
 
@@ -162,7 +161,7 @@ export default function RegisterPage() {
             sx={{ mt: 2 }}
             disabled={loading}
           >
-            {loading ? <CircularProgress size={20} color="inherit" /> : 'Register'}
+            {loading ? 'Registering...' : 'Register'}
           </Button>
 
           <Button

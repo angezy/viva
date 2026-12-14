@@ -1,7 +1,7 @@
 html,
 body {
   max-width: 100vw;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
@@ -59,37 +59,3 @@ a {
 }
 
 html { color-scheme: light; }
-
-/* Give every action button immediate feedback and prevent duplicate clicks. */
-[data-button-action-loading="true"] {
-  position: relative !important;
-  cursor: wait !important;
-  pointer-events: none !important;
-  opacity: 0.78;
-}
-
-[data-button-action-loading="true"] > * {
-  visibility: hidden;
-}
-
-[data-button-action-loading="true"]::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 1em;
-  height: 1em;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  animation: button-action-spin 700ms linear infinite;
-}
-
-@keyframes button-action-spin {
-  to { transform: translate(-50%, -50%) rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-button-action-loading="true"]::after { animation-duration: 1400ms; }
-}

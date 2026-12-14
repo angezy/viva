@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Alert, Box, Button, Card, CardContent, CircularProgress, FormControl, FormControlLabel, FormLabel, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, FormControl, FormControlLabel, FormLabel, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from "@mui/material";
 import { Country, State } from "country-state-city";
 import CheckoutLayout, { CheckoutLoading } from "../components/CheckoutLayout";
 import { isInformationComplete, readCheckoutState, updateCheckoutState } from "../components/checkoutState";
@@ -188,7 +188,7 @@ export default function CheckoutShippingPage() {
               <Box sx={{ pt: 1 }}>
                 <FormControl fullWidth>
                   <FormLabel sx={{ color: "var(--color-text-primary)", mb: 1 }}>Shipping method</FormLabel>
-                  <Button type="button" variant="outlined" onClick={handleLoadShippingOptions} disabled={shippingLoading} sx={{ alignSelf: "flex-start", mb: 1.5, borderRadius: 999 }} startIcon={shippingLoading ? <CircularProgress size={16} color="inherit" /> : undefined}>
+                  <Button type="button" variant="outlined" onClick={handleLoadShippingOptions} disabled={shippingLoading} sx={{ alignSelf: "flex-start", mb: 1.5, borderRadius: 999 }}>
                     {shippingLoading ? "Loading live rates..." : "Get live shipping options"}
                   </Button>
                   <RadioGroup value={form.logisticName || form.method || ""} onChange={selectShippingOption}>

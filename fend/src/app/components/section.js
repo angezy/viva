@@ -17,10 +17,10 @@ import {
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import EditIcon from "@mui/icons-material/Edit";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import ResumeShoppingSection from "./ResumeShoppingSection";
 import CustomerReviewsSection from "./CustomerReviewsSection";
 import { ProductGridSkeleton } from "./LoadingSkeletons";
+import { showCartAddedToast } from "./CartAddedToast";
 import { addToCart } from "../lib/apiClient";
 import { toast } from "../lib/notifications";
 
@@ -138,7 +138,6 @@ const FALLBACK = {
 };
 
 export default function HeroSection({ initialContent = null, onEdit = {} }) {
-  const router = useRouter();
   const [content, setContent] = useState(initialContent);
   const [productsFromDb, setProductsFromDb] = useState(null);
   const [productsLoading, setProductsLoading] = useState(true);
@@ -238,11 +237,7 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
     setAddingProductId(String(productId));
     try {
       await addToCart({ productId, title, price, image, quantity: 1 });
-      toast.success("Added to cart", {
-        description: `${title} is now in your cart.`,
-        action: { label: "View cart", onClick: () => router.push("/cart") },
-        cancel: { label: "Continue shopping" },
-      });
+      showCartAddedToast({ title, image });
     } catch (error) {
       toast.error(error.message === "unauthorized" ? "Cart session expired" : "Could not add item", {
         description: error.message === "unauthorized" ? "Please try adding the item again." : error.message || "Please try again.",
@@ -538,6 +533,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                       <CardMedia
                         component="img"
                         height="220"
+                        loading={idx < 2 ? "eager" : "lazy"}
+                        decoding="async"
                         image={img || "https://placehold.co/400x300?text=Product"}
                         alt={alt}
                         sx={{ objectFit: "cover", position: "relative", zIndex: 2, pointerEvents: "none" }}
@@ -592,6 +589,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                                 key={`${title}-thumb-${tIdx}`}
                                 component="img"
                                 src={thumb}
+                                loading="lazy"
+                                decoding="async"
                                 alt={`${title} ${tIdx + 1}`}
                                 sx={{
                                   width: 56,

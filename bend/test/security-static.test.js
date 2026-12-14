@@ -27,6 +27,15 @@ test("commerce authority is durable and legacy checkout is disabled", () => {
   assert.match(home, /Legacy checkout is disabled/);
 });
 
+test("CJ imports resolve inventory without matching independent product identities", () => {
+  const home = read("bend/routes/homeroute.js");
+  const resolver = home.split("async function findCanonicalProductForLegacy(")[1].split("async function")[0];
+  assert.match(resolver, /m\.\[LegacyProductId\] = @LegacyProductId OR \(m\.\[ProductId\] IS NULL AND p\.\[Slug\] = @Slug\)/);
+  assert.doesNotMatch(resolver, /p\.\[LegacyProductId\]|\[SKU\] = @SKU/);
+  const variantWriter = home.split("async function persistSelectedCjVariants(")[1].split("async function")[0];
+  assert.match(variantWriter, /await findCanonicalProductForLegacy\(/);
+});
+
 test("ownership predicates bind customer identity on IDOR-sensitive resources", () => {
   const home = read("bend/routes/homeroute.js");
   const support = read("bend/routes/supportRoute.js");

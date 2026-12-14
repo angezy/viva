@@ -3,7 +3,6 @@ import ConditionalShell from "./components/ConditionalShell";
 import ToastProvider from "./components/ToastProvider";
 import ScrollToTop from "./components/ScrollToTop";
 import SiteThemeProvider from "./components/SiteThemeProvider";
-import ButtonLoadingFeedback from "./components/ButtonLoadingFeedback";
 import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
 import { getSiteSettingsServer } from "./lib/siteSettingsServer";
 import { getSiteCustomFontFace } from "./lib/siteSettings";
@@ -55,7 +54,6 @@ export default async function RootLayout({ children }) {
         <AppRouterCacheProvider>
           <SiteThemeProvider siteSettings={siteSettings}>
             <ScrollToTop />
-            <ButtonLoadingFeedback />
             <ConditionalShell>{children}</ConditionalShell>
             <ToastProvider />
           </SiteThemeProvider>

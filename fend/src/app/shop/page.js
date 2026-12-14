@@ -2,7 +2,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   Container,
   Typography,
@@ -16,12 +15,14 @@ import {
   Stack,
   TextField,
   IconButton,
-  CircularProgress,
+  Alert,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
 import { addToCart, fetchSession } from "../lib/apiClient";
 import { toast } from "../lib/notifications";
+import { showCartAddedToast } from "../components/CartAddedToast";
 import { ProductGridSkeleton } from "../components/LoadingSkeletons";
+import { validateShopCatalog } from "../lib/shopCatalog.mjs";
 
 const DEFAULT_SHOP_CONTENT = {
   hero: {
@@ -60,7 +61,9 @@ function ShopProductCard({ product, title, description, price, image, trending =
   return (
     <Card
       sx={{
-        ...(trending ? { flex: "0 0 260px", minHeight: 390 } : { width: 300, minWidth: 300, maxWidth: 300, height: 500 }),
+        ...(trending
+          ? { flex: "0 0 260px", minHeight: 390 }
+          : { width: "100%", maxWidth: 300, mx: { xs: "auto", md: 0 }, height: 500 }),
         borderRadius: 4,
         overflow: "hidden",
         backgroundColor: "#ffffff",
@@ -98,7 +101,7 @@ function ShopProductCard({ product, title, description, price, image, trending =
         </CardContent>
       </Box>
       <Box sx={{ px: 2, pb: 2 }}>
-        <Button fullWidth variant="contained" color="primary" size={trending ? "small" : "medium"} sx={{ borderRadius: 999 }} onClick={() => onAdd(product)} disabled={adding} data-button-loading-managed="true" startIcon={adding ? <CircularProgress size={16} color="inherit" /> : undefined}>
+        <Button fullWidth variant="contained" color="primary" size={trending ? "small" : "medium"} sx={{ borderRadius: 999 }} onClick={() => onAdd(product)} disabled={adding}>
           {adding ? "Adding..." : "Add to Cart"}
         </Button>
       </Box>
@@ -107,9 +110,9 @@ function ShopProductCard({ product, title, description, price, image, trending =
 }
 
 export default function ShopPage({ initialContent = null, editable = false, onEdit = {} }) {
-  const router = useRouter();
   const [products, setProducts] = useState([]);
-  const [productsLoading, setProductsLoading] = useState(true);
+  const [catalogStatus, setCatalogStatus] = useState("loading");
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [search, setSearch] = useState("");
   const [sessionUser, setSessionUser] = useState(null);
   const [pageContent, setPageContent] = useState(initialContent || DEFAULT_SHOP_CONTENT);
@@ -137,21 +140,29 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
   }, []);
 
   useEffect(() => {
-    let mounted = true;
-    queueMicrotask(() => setProductsLoading(true));
-    fetch("/api/shop")
-      .then((res) => res.json())
-      .then((data) => {
-        if (mounted) setProducts(Array.isArray(data) ? data : []);
-      })
-      .catch((err) => console.error("Error fetching products:", err))
-      .finally(() => {
-        if (mounted) setProductsLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    const controller = new AbortController();
+
+    async function loadProducts() {
+      try {
+        const response = await fetch("/api/shop", { signal: controller.signal });
+        if (!response.ok) throw new Error("Catalog request failed");
+        const data = validateShopCatalog(await response.json());
+        if (controller.signal.aborted) return;
+        setProducts(data);
+        setCatalogStatus("ready");
+      } catch {
+        if (!controller.signal.aborted) setCatalogStatus("error");
+      }
+    }
+
+    loadProducts();
+    return () => controller.abort();
+  }, [catalogAttempt]);
+
+  function retryCatalog() {
+    setCatalogStatus("loading");
+    setCatalogAttempt((attempt) => attempt + 1);
+  }
 
   useEffect(() => {
     fetchSession()
@@ -197,11 +208,7 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
         image,
         quantity: 1,
       });
-      toast.success("Added to cart", {
-        description: `${title} is now in your cart.`,
-        action: { label: "View cart", onClick: () => router.push("/cart") },
-        cancel: { label: "Continue shopping" },
-      });
+      showCartAddedToast({ title, image });
     } catch (err) {
       if (err.message === "unauthorized") {
         setSessionUser(null);
@@ -257,7 +264,7 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
           </Typography>
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2} justifyContent="center">
             <TextField
-              placeholder={shopContent.searchPlaceholder || DEFAULT_SHOP_CONTENT.searchPlaceholder}
+              label={shopContent.searchPlaceholder || DEFAULT_SHOP_CONTENT.searchPlaceholder}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               variant="outlined"
@@ -292,7 +299,7 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
             <Typography variant="body1" sx={{ color: "var(--color-text-secondary)", mb: 3 }}>
               The pieces everyone is talking about right now.
             </Typography>
-            <Box sx={{ display: "flex", justifyContent: { xs: "flex-start", lg: "center" }, gap: 2, overflowX: "auto", pb: 2, scrollbarWidth: "thin" }}>
+            <Box sx={{ display: "flex", justifyContent: { xs: "safe center", md: "flex-start", lg: "safe center" }, gap: 2, overflowX: "auto", pb: 2, scrollbarWidth: "thin" }}>
               {trendingProducts.map((product) => {
                 const title = product.name || product.Name || product.title || "Untitled";
                 const description = product.Description || product.description || "No description available.";
@@ -307,12 +314,17 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
           </Box>
         )}
 
-        <Box id="browse-products" sx={{ scrollMarginTop: 24 }}>
+        <Box id="browse-products" aria-busy={catalogStatus === "loading"} sx={{ scrollMarginTop: 24 }}>
         <Typography variant="h5" sx={{ fontWeight: 800, mb: 3 }}>
           {shopContent.catalogTitle || DEFAULT_SHOP_CONTENT.catalogTitle}
         </Typography>
-        {productsLoading ? (
+        {catalogStatus === "loading" ? (
           <ProductGridSkeleton count={8} cardHeight={500} imageHeight={220} columns={3} gridSpacing={3} />
+        ) : catalogStatus === "error" ? (
+          <Stack spacing={1.5} alignItems="flex-start">
+            <Alert severity="error">We could not load the catalog. Your search is still here.</Alert>
+            <Button type="button" variant="outlined" onClick={retryCatalog}>Try again</Button>
+          </Stack>
         ) : visibleProducts.length === 0 ? (
           <Typography variant="body1" color="text.secondary">
             {shopContent.emptyMessage || DEFAULT_SHOP_CONTENT.emptyMessage}
