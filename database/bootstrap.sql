@@ -27,4 +27,6 @@
 :r database/migrations/020_rbac_roles_permissions.sql
 :r database/migrations/021_customer_email_automation.sql
 :r database/migrations/022_google_customer_identities.sql
+:r database/migrations/023_dashboard_notifications.sql
+:r database/migrations/024_cj_import_rrp.sql
 :r database/seeds/seed-system.sql

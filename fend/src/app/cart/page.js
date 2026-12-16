@@ -193,9 +193,9 @@ function CartItem({ item, pending, onQuantity, onRemove, onSave }) {
 function TrustSection() {
   const trustItems = [
     { icon: <LockOutlined />, title: "Secure Payment", text: "Your information is protected" },
-    { icon: <CreditCard />, title: "Payment Methods", text: "Visa · Mastercard · PayPal" },
-    { icon: <LocalShippingOutlined />, title: "Shipping Guarantee", text: "Worldwide delivery tracking" },
-    { icon: <ReplayOutlined />, title: "Easy Returns", text: "30-day return policy" },
+    { icon: <CreditCard />, title: "Payment Options", text: "See checkout options", href: "/payment-security" },
+    { icon: <LocalShippingOutlined />, title: "Delivery Options", text: "Check shipping policy", href: "/shipping-policy" },
+    { icon: <ReplayOutlined />, title: "Returns and Refunds", text: "See return eligibility", href: "/return-refund-policy" },
   ];
 
   return (
@@ -203,7 +203,7 @@ function TrustSection() {
       {trustItems.map((item) => (
         <Stack key={item.title} direction="row" spacing={1.25} alignItems="flex-start" sx={{ p: 1.5, borderRadius: 2, bgcolor: "var(--color-surface-muted)" }}>
           <Box sx={{ color: "var(--color-accent)", display: "grid", placeItems: "center" }}>{item.icon}</Box>
-          <Box sx={{ minWidth: 0 }}><Typography variant="body2" sx={{ fontWeight: 800 }}>{item.title}</Typography><Typography variant="caption" sx={{ color: "var(--color-text-secondary)" }}>{item.text}</Typography></Box>
+          <Box sx={{ minWidth: 0 }}><Typography variant="body2" sx={{ fontWeight: 800 }}>{item.title}</Typography>{item.href ? <Typography component={Link} href={item.href} variant="caption" sx={{ color: "var(--color-text-secondary)", textDecoration: "underline" }}>{item.text}</Typography> : <Typography variant="caption" sx={{ color: "var(--color-text-secondary)" }}>{item.text}</Typography>}</Box>
         </Stack>
       ))}
     </Box>
@@ -477,7 +477,19 @@ export default function CartPage() {
         </Stack>
 
         <Box sx={{ display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", sm: "repeat(4, minmax(0, 1fr))" }, gap: 1.5, mb: 4 }}>
-          {["Secure checkout", "Money-back guarantee", "Worldwide shipping", "Customer support"].map((label) => <Stack key={label} direction="row" spacing={0.75} alignItems="center" sx={{ color: "var(--color-text-secondary)" }}><CheckCircleOutline sx={{ fontSize: 17, color: "var(--color-accent)" }} /><Typography variant="caption">{label}</Typography></Stack>)}
+          {[
+            ["Payment security", "/payment-security"],
+            ["Returns and refunds", "/return-refund-policy"],
+            ["Shipping policy", "/shipping-policy"],
+            ["Customer support", "/help-center"],
+          ].map(([label, href]) => (
+            <Stack key={href} direction="row" spacing={0.75} alignItems="center" sx={{ color: "var(--color-text-secondary)" }}>
+              <CheckCircleOutline sx={{ fontSize: 17, color: "var(--color-accent)", flexShrink: 0 }} />
+              <Typography component={Link} href={href} variant="caption" sx={{ color: "inherit", textDecoration: "underline" }}>
+                {label}
+              </Typography>
+            </Stack>
+          ))}
         </Box>
 
         <Typography variant="h3" sx={{ fontWeight: 950, fontSize: { xs: "2rem", md: "3rem" }, mb: 3 }}>Your cart {items.length > 0 && <Typography component="span" sx={{ color: "var(--color-text-secondary)", fontSize: "0.48em", fontWeight: 700 }}>({items.length} {items.length === 1 ? "item" : "items"})</Typography>}</Typography>

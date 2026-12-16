@@ -3,6 +3,7 @@
 import React, { useState } from 'react'
 import AppBar from './components/AppBar'
 import Sidebar from './components/Sidebar'
+import NotificationsSection from './components/NotificationsSection'
 import { endLiveChatSession } from '../lib/chatSession'
 import { useSiteSettings } from '../components/SiteThemeProvider'
 import { usePathname, useRouter } from 'next/navigation'
@@ -39,7 +40,8 @@ export default function ClientDashboardLayout({ children, user }) {
       <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden', alignItems: 'stretch', background: '#f8fafc' }}>
         <Sidebar open={open} onClose={close} siteName={siteName} role={role} />
         <main style={{ display: 'flex', flex: 1, flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden', background: '#f8fafc' }}>
-          <AppBar onToggleSidebar={toggle} onSignOut={signOut} siteName={siteName} role={role} />
+          <AppBar onToggleSidebar={toggle} onSignOut={signOut} siteName={siteName} role={role}
+            notifications={role === 'owner' ? <NotificationsSection /> : null} />
           <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}>
             {role === 'admin' && !adminPathAllowed(pathname) ? <DashboardAccessDenied /> : children}
           </div>

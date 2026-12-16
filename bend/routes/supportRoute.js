@@ -8,6 +8,7 @@ const sanitize = require("sanitize-html");
 const { getPool } = require("../utils/dbConnection");
 const { scanUploadedFiles, validateUploadedFiles } = require("../utils/fileSecurity");
 const { sendSupportTicketEmail } = require("../utils/sendpulse");
+const { recordDashboardNotification } = require("../utils/dashboardNotifications");
 const { authenticateRequest, requireSession } = require("../utils/sessionSecurity");
 const { hasPermission, isStaffRole, requirePermission } = require("../utils/rbac");
 
@@ -329,16 +330,15 @@ async function addEvent(requestable, ticketId, actorId, action, oldValue, newVal
     .query("INSERT INTO [dbo].[ticket_events] (ticket_id, actor_id, action, old_value, new_value) VALUES (@EventTicketId, @EventActorId, @EventAction, @EventOldValue, @EventNewValue)");
 }
 
-async function notifyTicketEvent(pool, ticket, eventType) {
-  try {
-    if (eventType === "created") {
-      await pool.request()
-        .input("Title", sql.NVarChar(200), `New support ticket ${ticket.ticketNumber}`)
-        .input("Message", sql.NVarChar(sql.MAX), `${ticket.subject} · ${ticket.customerEmail}`)
-        .query(`IF OBJECT_ID(N'Notifications', N'U') IS NOT NULL INSERT INTO Notifications (Title, Message, IsRead, IsVisible) VALUES (@Title, @Message, 0, 1)`);
-    }
-  } catch (error) {
-    console.warn("Support notification persistence failed", error.message);
+async function notifyTicketEvent(pool, ticket, eventType, addedMessage) {
+  if (eventType === "created" || (eventType === "message_added" && addedMessage?.senderType === "customer")) {
+    const created = eventType === "created";
+    await recordDashboardNotification({
+      title: created ? `New support ticket ${ticket.ticketNumber}` : `Customer replied to ${ticket.ticketNumber}`,
+      message: ticket.subject,
+      path: `/dashboard/tikects/${ticket.id}`,
+      eventKey: created ? `ticket-created:${ticket.id}` : `ticket-reply:${addedMessage.id}`,
+    }, pool);
   }
   const latestMessage = Array.isArray(ticket?.messages) ? ticket.messages[ticket.messages.length - 1] : null;
   const publicMessage = latestMessage && latestMessage.visibility !== "internal";
@@ -493,11 +493,12 @@ router.post("/api/support/tickets/:ticketId/messages", requireCustomerOrStaffRep
     const isAdmin = isStaffRole(req.user.role);
     const visibility = isAdmin && req.body?.visibility === "internal" ? "internal" : "public";
     const senderType = isAdmin ? (req.body?.senderType === "ai" ? "ai" : "agent") : "customer";
+    let messageId;
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
     try {
       const attachments = await uploadedAttachments(req, ticketId, () => transaction.request());
-      await transaction.request()
+      const result = await transaction.request()
         .input("TicketId", sql.Int, ticketId)
         .input("SenderId", sql.Int, Number(req.user.id))
         .input("SenderType", sql.NVarChar(20), senderType)
@@ -505,7 +506,8 @@ router.post("/api/support/tickets/:ticketId/messages", requireCustomerOrStaffRep
         .input("ContentHtml", sql.NVarChar(sql.MAX), contentHtml)
         .input("ContentText", sql.NVarChar(sql.MAX), contentText)
         .input("Attachments", sql.NVarChar(sql.MAX), JSON.stringify(attachments))
-        .query("INSERT INTO [dbo].[ticket_messages] (ticket_id, sender_id, sender_type, visibility, content_html, content_text, attachments) VALUES (@TicketId, @SenderId, @SenderType, @Visibility, @ContentHtml, @ContentText, @Attachments); UPDATE [dbo].[tickets] SET updated_at = SYSUTCDATETIME() WHERE id = @TicketId");
+        .query("INSERT INTO [dbo].[ticket_messages] (ticket_id, sender_id, sender_type, visibility, content_html, content_text, attachments) OUTPUT INSERTED.id VALUES (@TicketId, @SenderId, @SenderType, @Visibility, @ContentHtml, @ContentText, @Attachments); UPDATE [dbo].[tickets] SET updated_at = SYSUTCDATETIME() WHERE id = @TicketId");
+      messageId = result.recordset[0].id;
       await addEvent(transaction.request(), ticketId, req.user.id, visibility === "internal" ? "internal_note_added" : "message_added", null, senderType);
       await transaction.commit();
     } catch (error) {
@@ -513,7 +515,9 @@ router.post("/api/support/tickets/:ticketId/messages", requireCustomerOrStaffRep
       throw error;
     }
     const ticket = await loadTicket(pool, ticketId, isAdmin);
-    await notifyTicketEvent(pool, ticket, visibility === "internal" ? "internal_note_added" : "message_added");
+    await notifyTicketEvent(pool, ticket, visibility === "internal" ? "internal_note_added" : "message_added", {
+      id: messageId, senderType,
+    });
     res.status(201).json({ ticket });
   } catch (error) {
     await cleanupUploadedFiles(req);

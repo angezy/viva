@@ -94,10 +94,6 @@ function slugify(value) {
     .replace(/^-+|-+$/g, "");
 }
 
-function getProductCategory(product) {
-  return String(product?.category || product?.Category || "").trim();
-}
-
 export default function Header({ initialHeader = null, initialChrome = null, preview = false }) {
   const router = useRouter();
   const [publishedChrome, setPublishedChrome] = useState(null);
@@ -137,28 +133,29 @@ export default function Header({ initialHeader = null, initialChrome = null, pre
   }, [initialChrome]);
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/shop", { cache: "no-store" })
+    const controller = new AbortController();
+
+    fetch("/api/shop/categories", { cache: "no-store", signal: controller.signal })
       .then((response) => (response.ok ? response.json() : []))
-      .then((products) => {
-        if (!active || !Array.isArray(products)) return;
+      .then((labels) => {
+        if (controller.signal.aborted) return;
         const categories = new Map();
-        products.forEach((product) => {
-          const label = getProductCategory(product);
-          const slug = slugify(label);
-          if (label && slug && !categories.has(slug)) {
-            categories.set(slug, { label, href: `/category/${encodeURIComponent(slug)}` });
-          }
-        });
+        if (Array.isArray(labels)) {
+          labels.forEach((value) => {
+            const label = typeof value === "string" ? value.trim() : "";
+            const slug = slugify(label);
+            if (label && slug && !categories.has(slug)) {
+              categories.set(slug, { label, href: `/category/${encodeURIComponent(slug)}` });
+            }
+          });
+        }
         setCatalogCategories([...categories.values()].sort((a, b) => a.label.localeCompare(b.label)));
       })
       .catch(() => {
-        if (active) setCatalogCategories([]);
+        if (!controller.signal.aborted) setCatalogCategories([]);
       });
 
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {

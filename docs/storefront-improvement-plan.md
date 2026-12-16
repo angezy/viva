@@ -14,12 +14,41 @@ Date: 2026-12-14. Scope: the local Viva checkout (Weluxo storefront), mobile and
 | P2 | Homepage catalog and gallery media can start nonessential image requests early. The dynamic shell and post-hydration catalog also delay useful content. | Keep the hero and first cards responsive, defer other media, then serve correctly sized image sources. Audit branding/content fetches before introducing public caching and invalidation; do not cache account, checkout or staff data. Test visual stability and ensure admin preview/settings keep updating. |
 | P2 | DB readiness and public process liveness are not cleanly separated. | Audit external health consumers before adding a bounded readiness probe or changing statuses. Return only safe public information; preserve the existing contract until monitors migrate. |
 
+**Card prices:** The shop and homepage format finite, nonnegative numeric strings and numbers in the catalog currency. Missing or invalid amounts show “Price unavailable.” Checkout uses server-derived prices.
+
 ## Delivery sequence
 
 1. **Local first pass:** scoped reliability, crawl hygiene, accessible controls and below-fold media. Run focused tests and an independent code review; fix any regressions it finds.
 2. **Product indexability and catalog efficiency:** implement and test the small product/detail and paginated browse contracts before migrating pages. Use stubbed or approved disposable data. Keep the old route during consumer migration.
 3. **Conversion and mobile QA:** review home → browse → product/variant → cart → checkout entry. Use a controlled fixture and stop before sending payments, real emails, orders, or stock mutations. Test loading, no-results, outage and recovery.
 4. **Measure then deploy separately:** cold-run the same home, browse and sample product pages several times with consistent mobile settings and a production-like build. Record median LCP/CLS and diagnostics, request/payload sizes and API latency; get actual INP and other p75 field data from CrUX/Search Console when available. Target Google’s good thresholds (LCP ≤ 2.5 s, INP ≤ 200 ms, CLS ≤ 0.1). Record test conditions; lab and field scores are not interchangeable. No ranking, conversion or speed gain is claimed until measured.
+
+## Phase 2 execution plan
+
+1. Define a compatible `GET /api/shop/product/:slug` lookup. Return one public product, a typed 404 only when absence is established, or an upstream error. Keep the existing full-catalog endpoint intact. Resolve legacy slugs consistently without a schema migration.
+2. Render the product and its SEO metadata from that lookup in Next.js. Keep gallery, variants, freight, and cart interactions in the client component. Avoid fetching the whole catalog for detail or recommendations.
+3. Exercise the route on an isolated fixture: successful product and initial HTML, missing product, upstream outage, and legacy backend without the new route. Compare actual HTTP status and browser output so streaming cannot conceal a soft 404. Check that the browser does not download the catalog.
+4. Review the result for compatibility and document rollout order. Deploy the new API before the frontend in a future authorized release. Live database and field-speed measurement are separate checks.
+
+### Phase 2 verification
+
+- Frontend lint and 36 focused offline tests passed. Isolated Next responses were 200 for a product, 404 for a confirmed miss and 500 for both an upstream outage and an unrecognized upstream 404. Tested with ordinary and non-streaming crawler requests.
+- A 390 px Chrome fixture showed the product and a related card, a specific not-found page, and the retry state for both outage cases. No horizontal overflow or full-catalog request after hydration. Initial HTML contained the heading, title, canonical, and Product structured data.
+- Removing the generic root loading fallback prevents Next from sending an early 200 for missing or unavailable product pages. Existing route-specific loading fallbacks remain.
+- Live SQL parity and catalog size, staged rollout, and production speed metrics are not yet verified.
+
+### Catalog pagination
+
+- Shop and home use the [compact catalog endpoint](commerce.md#storefront-and-checkout). The shop requests up to 12 cards at a time and links to previous and next pages with their search, category and sort. The trending row and homepage each request up to eight cards. Existing category landing pages, cart suggestions, sitemap and chat still use the legacy catalog.
+- The query pages on the existing indexed product ID. Name substring search and normalized category filtering still evaluate matching rows in SQL Server. The browse response includes at most one cover and a short description per card.
+- Frontend lint and 30 focused offline tests passed. Chrome at 390 px verified price states, product links, previous and next pages without repeated IDs, filters, sort, browser Back, empty results and retry after a 503. Shop and home made no legacy catalog request in the fixture. The homepage displayed eight cards.
+- On a 40-product disposable HTTP fixture, the full response was 88,195 bytes and a 12-card page was 2,135 bytes. Median local response times were 3.01 ms and 2.25 ms across six warm requests each. The fixture used synthetic detail and in-memory rows. SQL Server plans, query duration and production payloads remain unmeasured.
+
+## First-pass verification
+
+- Frontend lint passed with no errors; 21 focused regression and backend safeguard tests passed.
+- Isolated Chrome at 390 px: mock catalog 503 showed the retry message, retry after a mock 200 displayed the fixture product, and both views stayed within the viewport. No live SQL, order, or payment was used.
+- Production-like page timings, Search Console indexing, and a full cross-viewport and checkout pass remain unmeasured.
 
 ## References
 

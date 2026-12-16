@@ -11,6 +11,10 @@ import {
   Checkbox,
   FormControlLabel,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
   Grid,
   Skeleton,
@@ -24,6 +28,23 @@ const API_BASE_URL = ""
 const IMPORT_CARD_HEIGHT = 340
 const IMPORT_THUMB_SIZE = 100
 const IMPORT_ACTIONS_HEIGHT = 56
+const VARIANT_PRICE_FIELDS = [
+  { key: "salePrice", label: "Selling price" },
+  { key: "buyPrice", label: "Buy price / cost" },
+]
+
+function priceInput(value) {
+  return Number.isFinite(value) ? value.toFixed(2) : ""
+}
+
+function importVariantSalePrice(variant, salePrice, salePriceOverride) {
+  return variant.salePrice || (salePriceOverride ?? (priceInput(variant.rrp) || salePrice))
+}
+
+function formatRrp(min, max) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return "Unavailable"
+  return min === max ? `$${min.toFixed(2)}` : `$${min.toFixed(2)}–$${max.toFixed(2)}`
+}
 
 function formatDate(value) {
   if (!value) return ""
@@ -52,8 +73,8 @@ function cjStatusColor(value) {
 export default function ApiProductsPage() {
   const [mounted, setMounted] = useState(false)
   const [pid, setPid] = useState("") // sku/pid input
-  const [salePrice, setSalePrice] = useState("")
-  const [buyPrice, setBuyPrice] = useState("")
+  const [salePriceOverride, setSalePriceOverride] = useState(null)
+  const [buyPriceOverride, setBuyPriceOverride] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [syncingPid, setSyncingPid] = useState("")
   const [loading, setLoading] = useState(true)
@@ -74,6 +95,17 @@ export default function ApiProductsPage() {
   const [selectedVariants, setSelectedVariants] = useState([])
   const [lookupLoading, setLookupLoading] = useState(false)
   const [shops, setShops] = useState({ loading: true, items: [], error: "" })
+  const [variantEditor, setVariantEditor] = useState(null)
+  const salePrice = salePriceOverride ?? priceInput(preview?.rrpMin)
+  const buyPrice = buyPriceOverride ?? priceInput(preview?.buyPrice ?? preview?.price)
+  const plannedProfit = salePrice && buyPrice ? Number(salePrice) - Number(buyPrice) : null
+  const variantChanges = variantEditor?.variants.flatMap((variant, index) => {
+    const original = variantEditor.original[index]
+    const changes = Object.fromEntries(["name", "salePrice", "buyPrice"]
+      .filter((field) => variant[field].trim() !== original[field])
+      .map((field) => [field, variant[field].trim()]))
+    return Object.keys(changes).length ? [{ id: variant.id, ...changes }] : []
+  }) ?? []
 
   const valid = useMemo(() => {
     const trimmedPid = pid.trim()
@@ -81,14 +113,14 @@ export default function ApiProductsPage() {
     const trimmedBuyPrice = String(buyPrice).trim()
     const selected = selectedVariants.filter((variant) => variant.selected !== false)
     const variantPricesValid = selected.every((variant) => {
-      const sale = variant.salePrice || trimmedSalePrice
+      const sale = importVariantSalePrice(variant, trimmedSalePrice, salePriceOverride)
       const buy = variant.buyPrice || trimmedBuyPrice
       return Number.isFinite(Number(sale)) && Number(sale) >= 0 && Number.isFinite(Number(buy)) && Number(buy) >= 0
     })
     return trimmedPid.length > 0 && trimmedSalePrice.length > 0 && trimmedBuyPrice.length > 0 && (!preview?.variants?.length || selected.length > 0) && variantPricesValid
       && Number.isFinite(Number(trimmedSalePrice)) && Number(Number(trimmedSalePrice)) >= 0
       && Number.isFinite(Number(trimmedBuyPrice)) && Number(Number(trimmedBuyPrice)) >= 0
-  }, [pid, salePrice, buyPrice, preview, selectedVariants])
+  }, [pid, salePrice, salePriceOverride, buyPrice, preview, selectedVariants])
 
   async function runPing() {
     try {
@@ -167,10 +199,14 @@ export default function ApiProductsPage() {
       }
       const product = data.product || null
       setPreview(product)
-      setSelectedVariants((product?.variants || []).map((variant) => ({ ...variant, selected: true, salePrice: salePrice || "", buyPrice: buyPrice || Number(variant.price || 0).toFixed(2) })))
-      if (String(buyPrice).trim() === "" && data.product?.price !== undefined) {
-        setBuyPrice(Number(data.product.price || 0).toFixed(2))
-      }
+      if (salePriceOverride === "") setSalePriceOverride(null)
+      if (buyPriceOverride === "") setBuyPriceOverride(null)
+      setSelectedVariants((product?.variants || []).map((variant) => ({
+        ...variant,
+        selected: true,
+        salePrice: null,
+        buyPrice: buyPriceOverride || priceInput(variant.buyPrice),
+      })))
       setSnack(`Fetched details for ${pid.trim()}`)
     } catch (err) {
       setPreview(null)
@@ -183,13 +219,20 @@ export default function ApiProductsPage() {
 
   async function handleSubmit(event) {
     event.preventDefault()
-    if (!valid || submitting) return
+    if (!valid || submitting || lookupLoading) return
+    const variants = selectedVariants.filter((variant) => variant.selected).map((variant) => ({
+      id: variant.id,
+      sku: variant.sku,
+      name: variant.name,
+      salePrice: importVariantSalePrice(variant, salePrice, salePriceOverride),
+      buyPrice: variant.buyPrice || buyPrice,
+    }))
     setSubmitting(true)
     try {
       const res = await fetch(`${API_BASE_URL}/api/cj/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pid: pid.trim(), salePrice, buyPrice, variants: selectedVariants.filter((variant) => variant.selected).map(({ id, sku, name, stock, salePrice: variantSalePrice, buyPrice: variantBuyPrice }) => ({ id, sku, name, stock, salePrice: variantSalePrice || salePrice, buyPrice: variantBuyPrice || buyPrice })) }),
+        body: JSON.stringify({ pid: pid.trim(), salePrice, buyPrice, variants }),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -206,8 +249,10 @@ export default function ApiProductsPage() {
         ? `Imported locally. CJ: ${data.cjSync.error}`
         : `Imported product ${pid.trim()}`)
       setPid("")
-      setSalePrice("")
-      setBuyPrice("")
+      setSalePriceOverride(null)
+      setBuyPriceOverride(null)
+      setPreview(null)
+      setSelectedVariants([])
       await loadRows()
     } catch (err) {
       setError(err.message || "Unable to import product")
@@ -236,6 +281,55 @@ export default function ApiProductsPage() {
     } finally {
       setSyncingPid("")
       setSubmitting(false)
+    }
+  }
+
+  async function openVariantEditor(row) {
+    const opening = { row, loading: true, saving: false, error: "", variants: [], original: [] }
+    setVariantEditor(opening)
+    try {
+      const res = await fetch(`/api/cj/products/${row.productId}/variants`, { cache: "no-store" })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || "Unable to load product variants.")
+      const variants = data.variants.map((variant) => ({
+        ...variant,
+        salePrice: String(variant.salePrice),
+        buyPrice: String(variant.buyPrice),
+      }))
+      setVariantEditor((current) => current === opening
+        ? { ...opening, loading: false, variants, original: variants }
+        : current)
+    } catch (error) {
+      setVariantEditor((current) => current === opening
+        ? { ...opening, loading: false, error: error.message || "Unable to load product variants." }
+        : current)
+    }
+  }
+
+  function changeVariantField(id, field, value) {
+    setVariantEditor((current) => ({
+      ...current,
+      variants: current.variants.map((variant) => variant.id === id ? { ...variant, [field]: value } : variant),
+    }))
+  }
+
+  async function saveVariantEdits(event) {
+    event.preventDefault()
+    if (!variantEditor || variantEditor.saving || !variantChanges.length) return
+    setVariantEditor((current) => ({ ...current, saving: true, error: "" }))
+    try {
+      const res = await fetch(`/api/cj/products/${variantEditor.row.productId}/variants`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variants: variantChanges }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || "Unable to save product variants.")
+      setVariantEditor(null)
+      setSnack("Variant changes saved.")
+      await loadRows()
+    } catch (error) {
+      setVariantEditor((current) => ({ ...current, saving: false, error: error.message || "Unable to save product variants." }))
     }
   }
 
@@ -315,7 +409,12 @@ export default function ApiProductsPage() {
                 <TextField
                   label="SKU (or PID)"
                   value={pid}
-                  onChange={(e) => setPid(e.target.value)}
+                  onChange={(e) => {
+                    setPid(e.target.value)
+                    setPreview(null)
+                    setSelectedVariants([])
+                  }}
+                  disabled={lookupLoading || submitting}
                   fullWidth
                   required
                   placeholder="e.g. CJJJCWGY01212-Black"
@@ -335,7 +434,8 @@ export default function ApiProductsPage() {
                 <TextField
                   label="Sales price"
                   value={salePrice}
-                  onChange={(e) => setSalePrice(e.target.value)}
+                  onChange={(e) => setSalePriceOverride(e.target.value)}
+                  disabled={lookupLoading || submitting}
                   fullWidth
                   required
                   type="number"
@@ -351,7 +451,8 @@ export default function ApiProductsPage() {
                 <TextField
                   label="Buy price / cost"
                   value={buyPrice}
-                  onChange={(e) => setBuyPrice(e.target.value)}
+                  onChange={(e) => setBuyPriceOverride(e.target.value)}
+                  disabled={lookupLoading || submitting}
                   fullWidth
                   required
                   type="number"
@@ -374,14 +475,14 @@ export default function ApiProductsPage() {
                     variant="outlined"
                     type="button"
                     onClick={handleLookup}
-                    disabled={!pid.trim() || lookupLoading}
+                    disabled={!pid.trim() || lookupLoading || submitting}
                   >
                     {lookupLoading ? "Fetching..." : "Fetch Details"}
                   </Button>
                   <Button
                     variant="contained"
                     type="submit"
-                    disabled={!valid || submitting}
+                    disabled={!valid || submitting || lookupLoading}
                     sx={{ minWidth: 180 }}
                   >
                     {submitting ? "Importing..." : "Import & Save"}
@@ -427,14 +528,25 @@ export default function ApiProductsPage() {
                       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                         {preview.description || "No description"}
                       </Typography>
-                      <Stack direction="row" spacing={2} sx={{ mb: 1 }}>
+                      <Stack direction="row" useFlexGap spacing={2} flexWrap="wrap" sx={{ mb: 1 }}>
                         <Typography variant="body2">Category: {preview.category}</Typography>
-                        <Typography variant="body2">Brand: {preview.brand}</Typography>
-                        <Typography variant="body2">Stock: {preview.stock}</Typography>
+                        <Typography variant="body2">Brand: {preview.brandName || "Generic"}</Typography>
+                        {preview.supplierName && preview.supplierName !== preview.brandName && (
+                          <Typography variant="body2">Supplier: {preview.supplierName}</Typography>
+                        )}
+                        <Typography variant="body2">Stock: {preview.stock ?? "Unavailable"}</Typography>
                       </Stack>
                       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                         Buyer reviews: {Number(preview.buyerReviewTotal || preview.buyerReviews?.length || 0)}
                       </Typography>
+                      <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 2 }}>
+                        <Typography variant="body2" sx={{ color: "primary.main", fontWeight: 700 }}>
+                          Source price: {preview.priceText ? `USD ${preview.priceText}` : "Unavailable"}
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          CJ RRP: {preview.rrpText ? `USD ${preview.rrpText}` : "Unavailable"}
+                        </Typography>
+                      </Stack>
                       {preview.variants?.length > 0 && (
                         <Box sx={{ mt: 2 }}>
                           <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} sx={{ mb: 1 }}>
@@ -448,21 +560,48 @@ export default function ApiProductsPage() {
                           <Stack spacing={1}>
                             {selectedVariants.map((variant, index) => (
                               <Stack key={variant.id || variant.sku} direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }} sx={{ p: 1, border: "1px solid #e2e8f0", borderRadius: 1 }}>
-                                <FormControlLabel control={<Checkbox checked={variant.selected !== false} onChange={(event) => setSelectedVariants((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, selected: event.target.checked } : item))} />} label={`${variant.name} (${variant.sku})`} sx={{ flex: 1, mr: 0 }} />
-                                <TextField size="small" label="Sale" type="number" value={variant.salePrice || ""} onChange={(event) => setSelectedVariants((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, salePrice: event.target.value } : item))} inputProps={{ min: 0, step: "0.01" }} sx={{ width: 110 }} />
+                                <FormControlLabel
+                                  control={<Checkbox checked={variant.selected !== false} onChange={(event) => setSelectedVariants((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, selected: event.target.checked } : item))} />}
+                                  label={
+                                    <Box>
+                                      <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
+                                        {variant.name}
+                                      </Typography>
+                                      {variant.name !== variant.sku && (
+                                        <Typography variant="caption" color="text.secondary" sx={{ display: "block", overflowWrap: "anywhere" }}>
+                                          {variant.sku}
+                                        </Typography>
+                                      )}
+                                      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                        Stock: {variant.stock ?? "Unavailable"}
+                                      </Typography>
+                                      {variant.rrpText && <Typography variant="caption" color="text.secondary">CJ RRP: USD {variant.rrpText}</Typography>}
+                                    </Box>
+                                  }
+                                  sx={{ flex: 1, mr: 0 }}
+                                />
+                                <TextField
+                                  size="small"
+                                  label="Sale"
+                                  type="number"
+                                  value={variant.salePrice ?? importVariantSalePrice(variant, salePrice, salePriceOverride)}
+                                  placeholder={importVariantSalePrice(variant, salePrice, salePriceOverride)}
+                                  onChange={(event) => setSelectedVariants((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, salePrice: event.target.value } : item))}
+                                  inputProps={{ min: 0, step: "0.01" }}
+                                  sx={{ width: 110 }}
+                                />
                                 <TextField size="small" label="Buy" type="number" value={variant.buyPrice || ""} onChange={(event) => setSelectedVariants((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, buyPrice: event.target.value } : item))} inputProps={{ min: 0, step: "0.01" }} sx={{ width: 110 }} />
                               </Stack>
                             ))}
                           </Stack>
                         </Box>
                       )}
-                      <Typography variant="body2" sx={{ color: "primary.main", fontWeight: 700 }}>
-                        Source price: {preview.priceText ? preview.priceText : Number(preview.price || 0).toFixed(2)}
-                      </Typography>
-                      <Typography variant="body2" sx={{ mt: 0.5 }}>
-                        Planned unit profit: ${(Number(salePrice || 0) - Number(buyPrice || 0)).toFixed(2)}
-                        {Number(salePrice || 0) > 0 ? ` (${(((Number(salePrice || 0) - Number(buyPrice || 0)) / Number(salePrice || 0)) * 100).toFixed(1)}% margin)` : ""}
-                      </Typography>
+                      {Number.isFinite(plannedProfit) && (
+                        <Typography variant="body2" sx={{ mt: 0.5 }}>
+                          Planned unit profit: ${plannedProfit.toFixed(2)}
+                          {Number(salePrice) > 0 ? ` (${(plannedProfit / Number(salePrice) * 100).toFixed(1)}% margin)` : ""}
+                        </Typography>
+                      )}
                     </Grid>
                   </Grid>
                 </CardContent>
@@ -525,13 +664,13 @@ export default function ApiProductsPage() {
           ) : (
             <Stack spacing={2}>
               {rows.map((row) => (
-                <Card key={row.pid} variant="outlined" sx={{ height: "380px", width: "500px", overflow: "hidden" }}>
+                <Card key={row.pid} variant="outlined" sx={{ minHeight: 380, width: "100%", maxWidth: 500 }}>
                   <CardContent sx={{ height: "100%" }}>
                     <Box
                       sx={{
                         height: "100%",
                         display: "grid",
-                        gridTemplateColumns: `${IMPORT_THUMB_SIZE}px 1fr 120px`,
+                        gridTemplateColumns: { xs: "60px minmax(0, 1fr) auto", sm: `${IMPORT_THUMB_SIZE}px minmax(0, 1fr) 120px` },
                         gridTemplateRows: "auto 1fr auto",
                         gap: 2,
                         alignItems: "start",
@@ -539,8 +678,8 @@ export default function ApiProductsPage() {
                     >
                       <Box
                         sx={{
-                          width: IMPORT_THUMB_SIZE,
-                          height: IMPORT_THUMB_SIZE,
+                          width: { xs: 60, sm: IMPORT_THUMB_SIZE },
+                          height: { xs: 60, sm: IMPORT_THUMB_SIZE },
                           borderRadius: 3,
                           border: "1px solid rgba(15,23,42,0.12)",
                           background: `url(${row.img || "https://picsum.photos/seed/cj-import/200/200"}) center/cover`,
@@ -588,6 +727,9 @@ export default function ApiProductsPage() {
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
                           Buy ${Number(row.buyPrice || 0).toFixed(2)}
                         </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                          CJ RRP {formatRrp(row.rrpMin, row.rrpMax)}
+                        </Typography>
                         <Typography variant="caption" color={Number(row.unitProfit || 0) >= 0 ? "success.main" : "error.main"} sx={{ display: "block", fontWeight: 700 }}>
                           Profit ${Number(row.unitProfit || 0).toFixed(2)}
                         </Typography>
@@ -613,16 +755,22 @@ export default function ApiProductsPage() {
                       </Box>
 
                       <Stack
-                        direction={{ xs: "column", sm: "row" }}
                         spacing={1}
                         sx={{
                           gridColumn: "1 / -1",
-                          alignItems: "center",
-                          justifyContent: "space-between",
                           minHeight: IMPORT_ACTIONS_HEIGHT,
                         }}
                       >
-                        <Stack direction="row" spacing={1} alignItems="center">
+                        <Stack direction="row" useFlexGap spacing={1} flexWrap="wrap">
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={submitting || !row.productId}
+                            onClick={() => openVariantEditor(row)}
+                            aria-label={`Edit variants for ${row.name || row.pid}`}
+                          >
+                            Edit variants
+                          </Button>
                           <Button
                             size="small"
                             variant="outlined"
@@ -643,7 +791,7 @@ export default function ApiProductsPage() {
                             Delete
                           </Button>
                         </Stack>
-                        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                        <Stack direction="row" useFlexGap spacing={1} flexWrap="wrap" alignItems="center">
                           <Chip size="small" color={cjStatusColor(row.cjConnectionStatus)} label={cjStatusLabel(row.cjConnectionStatus)} />
                           {row.updatedAt && (
                             <Typography variant="caption" color="text.secondary">
@@ -660,6 +808,74 @@ export default function ApiProductsPage() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog
+        open={Boolean(variantEditor)}
+        onClose={() => { if (!variantEditor?.saving) setVariantEditor(null) }}
+        aria-labelledby="cj-variant-editor-title"
+        fullWidth
+        maxWidth="md"
+      >
+        {variantEditor && (
+          <Box component="form" onSubmit={saveVariantEdits} sx={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
+            <DialogTitle id="cj-variant-editor-title">Edit variants</DialogTitle>
+            <DialogContent dividers>
+              <Stack spacing={2}>
+                <Typography variant="subtitle1">{variantEditor.row.name || variantEditor.row.pid}</Typography>
+                {variantEditor.error && <Alert severity="error">{variantEditor.error}</Alert>}
+                {variantEditor.loading && <Typography role="status">Loading variants…</Typography>}
+                {!variantEditor.loading && !variantEditor.error && !variantEditor.variants.length && (
+                  <Typography color="text.secondary">This import has no saved variants. You can publish variants from the import form.</Typography>
+                )}
+                {variantEditor.variants.map((variant) => (
+                  <Box key={variant.id} component="fieldset" sx={{ m: 0, p: 2, minWidth: 0, border: "1px solid", borderColor: "divider", borderRadius: 1 }}>
+                    <Typography component="legend" variant="body2" sx={{ px: 0.5, overflowWrap: "anywhere" }}>
+                      {variant.sku}
+                    </Typography>
+                    {variant.rrpText && (
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.5 }}>
+                        CJ RRP USD {variant.rrpText}
+                      </Typography>
+                    )}
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                      <TextField
+                        label="Variant name"
+                        value={variant.name}
+                        onChange={(event) => changeVariantField(variant.id, "name", event.target.value)}
+                        slotProps={{ htmlInput: { maxLength: 255 } }}
+                        disabled={variantEditor.saving}
+                        size="small"
+                        fullWidth
+                        required
+                      />
+                      {VARIANT_PRICE_FIELDS.map(({ key, label }) => (
+                        <TextField
+                          key={key}
+                          label={label}
+                          value={variant[key]}
+                          onChange={(event) => changeVariantField(variant.id, key, event.target.value)}
+                          slotProps={{ htmlInput: { min: 0, step: "0.0001" } }}
+                          disabled={variantEditor.saving}
+                          type="number"
+                          size="small"
+                          fullWidth
+                          required
+                        />
+                      ))}
+                    </Stack>
+                  </Box>
+                ))}
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button type="button" onClick={() => setVariantEditor(null)} disabled={variantEditor.saving}>Cancel</Button>
+              <Button type="submit" variant="contained" disabled={variantEditor.loading || variantEditor.saving || !variantChanges.length}>
+                {variantEditor.saving ? "Saving…" : "Save changes"}
+              </Button>
+            </DialogActions>
+          </Box>
+        )}
+      </Dialog>
 
       <Snackbar
         open={!!snack}

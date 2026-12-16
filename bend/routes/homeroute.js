@@ -23,6 +23,7 @@ const {
   sendPasswordResetCodeEmail,
   sendWelcomeEmail,
 } = require("../utils/sendpulse");
+const { recordDashboardNotification } = require("../utils/dashboardNotifications");
 const {
   cancelQueuedJourneySteps,
   queueCartInactivity,
@@ -70,7 +71,18 @@ const {
 } = require("../utils/durableCartStore");
 const { requireSchemaObjects } = require("../utils/schemaSecurity");
 const { recordSecurityEvent } = require("../utils/securityAudit");
-const { extractCjImageUrls, resolveCjProductName, sanitizeCjDescription } = require("../utils/cjProductContent");
+const {
+  extractCjImageUrls,
+  mergeCjVariantDetails,
+  resolveCjBrandName,
+  resolveCjProductName,
+  resolveCjProductPrices,
+  resolveCjStock,
+  resolveCjVariantName,
+  resolveCjVariantPrices,
+  sanitizeCjDescription,
+  sumCjStock,
+} = require("../utils/cjProductContent");
 const { Country } = require("country-state-city");
 
 function configuredStoreName() {
@@ -148,6 +160,9 @@ async function cleanupRequestUploads(req) {
   await Promise.all(requestUploadFiles(req).map((file) => fs.promises.unlink(file.path).catch(() => {})));
 }
 const { getPool } = require("../utils/dbConnection");
+const { createStorefrontCategoriesHandler, createStorefrontProductHandler, findLegacyProductId, legacyProductSlug, publicStorefrontProduct } = require("../utils/storefrontProduct");
+const { createStorefrontCatalogHandler, readStorefrontCatalogRows } = require("../utils/storefrontCatalog");
+const { findSelectedCartVariant, parseVariantEdits, variantIdKey } = require("../utils/catalogVariants");
 // Mount additional routers
 try {
   router.use('/', require('./dashboardRoute'));
@@ -825,8 +840,8 @@ function booleanValue(value, fallback = false) {
   return fallback;
 }
 
-async function getCanonicalCatalogState(pool) {
-  if (canonicalCatalogCache.loaded) return canonicalCatalogCache.ready;
+async function getCanonicalCatalogState(pool, strict = false) {
+  if (canonicalCatalogCache.loaded && (!strict || canonicalCatalogCache.ready)) return canonicalCatalogCache.ready;
   try {
     const result = await pool.request().query(`
       SELECT CASE WHEN OBJECT_ID(N'[Commerce].[Products]', N'U') IS NOT NULL
@@ -835,6 +850,7 @@ async function getCanonicalCatalogState(pool) {
     `);
     canonicalCatalogCache.ready = normalizeResult(result)[0]?.Ready === 1;
   } catch (err) {
+    if (strict) throw err;
     canonicalCatalogCache.ready = false;
     console.warn("Unable to inspect canonical product pricing tables:", err && err.message ? err.message : err);
   } finally {
@@ -873,11 +889,11 @@ async function persistLegacyPricing(pool, productId, payload) {
   const columns = await ensureLegacyPricingColumns(pool);
   const updates = [];
   const request = pool.request().input("ProductId", sql.Int, Number(productId));
-  if (columns.buyPrice) {
+  if (columns.buyPrice && payload.buyPrice !== undefined) {
     updates.push("[BuyPrice] = @BuyPrice");
     request.input("BuyPrice", sql.Decimal(19, 4), payload.buyPrice);
   }
-  if (columns.salePrice) {
+  if (columns.salePrice && payload.salePrice !== undefined) {
     updates.push("[SalePrice] = @SalePrice");
     request.input("SalePrice", sql.Decimal(19, 4), payload.salePrice);
   }
@@ -987,9 +1003,9 @@ async function saveCanonicalProductImages(pool, productId, variantId, imageUrls,
   }
 }
 
-async function loadCanonicalProductPricing(pool, productIds = []) {
+async function loadCanonicalProductPricing(pool, productIds = [], strict = false, missingSalePrice = 0) {
   const ids = [...new Set(productIds.map((id) => Number(id)).filter((id) => Number.isFinite(id)))];
-  if (!ids.length || !(await getCanonicalCatalogState(pool))) return new Map();
+  if (!ids.length || !(await getCanonicalCatalogState(pool, strict))) return new Map();
 
   const request = pool.request();
   const parameters = ids.map((id, index) => {
@@ -1042,7 +1058,7 @@ async function loadCanonicalProductPricing(pool, productIds = []) {
         sku: row.SKU,
         variantId: row.VariantId,
         buyPrice: numericValue(row.CostPrice),
-        salePrice: numericValue(row.SellingPrice),
+        salePrice: row.SellingPrice == null ? missingSalePrice : numericValue(row.SellingPrice, missingSalePrice),
         compareAtPrice: row.CompareAtPrice == null ? null : numericValue(row.CompareAtPrice),
         currency: row.Currency || "USD",
         stock: numericValue(row.AvailableQuantity),
@@ -1052,6 +1068,7 @@ async function loadCanonicalProductPricing(pool, productIds = []) {
     });
     return mapped;
   } catch (err) {
+    if (strict) throw err;
     console.warn("Unable to load canonical product pricing:", err && err.message ? err.message : err);
     return new Map();
   }
@@ -1317,7 +1334,7 @@ async function getProductStockColumn(pool) {
   return cachedProductStockColumn;
 }
 
-async function ensureProductImagesTable(pool) {
+async function ensureProductImagesTable(pool, strict = false) {
   if (productImagesTableEnsured) return true;
   try {
     const result = await pool.request().query(`
@@ -1331,6 +1348,7 @@ async function ensureProductImagesTable(pool) {
     productImagesTableEnsured = true;
     return true;
   } catch (err) {
+    if (strict) throw err;
     console.warn("Unable to locate product image storage:", err?.message || err);
     return false;
   }
@@ -1591,6 +1609,19 @@ function mapOrderRow(row = {}) {
     currentLocation: row.CurrentLocation ?? row.currentLocation ?? null,
     shippedAt: row.ShippedAt ?? row.shippedAt ?? null,
     deliveredAt: row.DeliveredAt ?? row.deliveredAt ?? null,
+  };
+}
+
+function withoutItemCost(item) {
+  if (!item || typeof item !== "object") return item;
+  const { unitCost: _unitCost, buyPrice: _buyPrice, ...publicItem } = item;
+  return publicItem;
+}
+
+function publicOrder(order) {
+  return {
+    ...order,
+    items: order.items.map(withoutItemCost),
   };
 }
 
@@ -2487,6 +2518,12 @@ function ownerOrderItemsSummary(order) {
 }
 
 async function notifyOwnerOrderPaid(order, payment, fulfillment = null) {
+  await recordDashboardNotification({
+    title: "Website payment received",
+    message: `Order ${order.id} was paid and created.`,
+    path: "/dashboard/orders",
+    eventKey: `order-paid:${order.id}`,
+  });
   try {
     const result = await sendOwnerNotificationEmail({
       subject: `[${configuredStoreName()}] Website payment received — ${String(order?.id || "order")}`,
@@ -2508,6 +2545,11 @@ async function notifyOwnerOrderPaid(order, payment, fulfillment = null) {
 }
 
 async function notifyOwnerCjFailure(order, error, context = "CJ order submission") {
+  await recordDashboardNotification({
+    title: "CJ fulfillment problem",
+    message: `${context} needs attention for order ${order.id}.`,
+    path: "/dashboard/orders",
+  });
   try {
     const result = await sendOwnerNotificationEmail({
       subject: `[${configuredStoreName()}] CJ fulfillment problem — ${String(order?.id || "order")}`,
@@ -2788,18 +2830,30 @@ async function refreshCartForCheckout(pool, userId) {
     products = await loadProductsByIds(pool, cart.map((item) => item.productId));
   }
 
-  const refreshed = cart.map((item) => {
+  const variants = await loadCartVariantSelections(pool, cart, products, { includeBuyPrice: true });
+  const refreshed = [];
+  for (const item of cart) {
     const product = products.get(Number(item.productId));
-    return {
+    const variant = findSelectedCartVariant(variants, item);
+    if (!product || (item.variantId && !variant)) {
+      missing.push(String(item.productId));
+      continue;
+    }
+    const buyPrice = variant?.buyPrice ?? product.buyPrice ?? item.buyPrice ?? item.unitCost ?? null;
+    const price = variant?.price ?? product.salePrice ?? product.price ?? 0;
+    refreshed.push({
       ...item,
       title: product.name || item.title,
-      sku: product.sku || item.sku,
-      price: Number(product.salePrice ?? product.price) || 0,
-      buyPrice: product.buyPrice ?? item.buyPrice ?? item.unitCost ?? null,
-      unitCost: product.buyPrice ?? item.unitCost ?? null,
-      image: product.img || item.image || null,
-    };
-  });
+      sku: variant?.sku || product.sku || item.sku,
+      variantName: variant?.name ?? item.variantName,
+      price,
+      salePrice: price,
+      buyPrice,
+      unitCost: buyPrice,
+      image: variant?.image || (variant && item.image) || product.img || item.image || null,
+    });
+  }
+  if (missing.length) return { cart, missing: [...new Set(missing)] };
   await replaceCartForUser(pool, userId, refreshed);
   return { cart: refreshed, missing: [] };
 }
@@ -2838,6 +2892,7 @@ async function createDurableCheckout(pool, details) {
       await new sql.Request(transaction)
         .input("CheckoutId", sql.UniqueIdentifier, checkoutId)
         .input("LegacyProductId", sql.Int, Number(item.productId))
+        .input("SelectedVariantId", sql.UniqueIdentifier, item.variantId || null)
         .input("Quantity", sql.Decimal(19, 4), quantity)
         .input("ExpiresAt", sql.DateTime2, expiresAt)
         .query(`
@@ -2868,7 +2923,8 @@ async function createDurableCheckout(pool, details) {
 
           SELECT @VariantId = v.[Id]
           FROM [Commerce].[Products] p WITH (HOLDLOCK)
-          INNER JOIN [Commerce].[ProductVariants] v WITH (UPDLOCK, HOLDLOCK) ON v.[Id] = p.[DefaultVariantId]
+          INNER JOIN [Commerce].[ProductVariants] v WITH (UPDLOCK, HOLDLOCK)
+            ON v.[Id] = COALESCE(@SelectedVariantId, p.[DefaultVariantId]) AND v.[ProductId] = p.[Id]
           WHERE p.[Id] = @MappedProductId AND p.[Status] = N'Active' AND v.[Status] = N'Active';
           IF @VariantId IS NULL THROW 50001, 'Product inventory mapping is unavailable', 1;
 
@@ -3012,13 +3068,16 @@ async function getProductImagesById(pool, productId) {
   }
 }
 
-async function loadProductImages(pool) {
-  const ensured = await ensureProductImagesTable(pool);
+async function loadProductImages(pool, productId) {
+  const scoped = productId !== undefined;
+  const ensured = await ensureProductImagesTable(pool, scoped);
   if (!ensured) return new Map();
   try {
-    const result = await pool
-      .request()
-      .query(`SELECT ProductId, ImagePath FROM ${productImagesTableName} ORDER BY ImageId ASC`);
+    const request = pool.request();
+    if (scoped) request.input("ProductId", sql.Int, productId);
+    const result = await request.query(
+      `SELECT ProductId, ImagePath FROM ${productImagesTableName}${scoped ? " WHERE ProductId = @ProductId" : ""} ORDER BY ImageId ASC`
+    );
     const rows = normalizeResult(result);
     const map = new Map();
     rows.forEach((row) => {
@@ -3030,6 +3089,7 @@ async function loadProductImages(pool) {
     });
     return map;
   } catch (err) {
+    if (scoped) throw err;
     console.error("Unable to load product images:", err);
     return new Map();
   }
@@ -3142,12 +3202,15 @@ async function saveCanonicalOrderSnapshot(pool, userId, order) {
         if (Number.isFinite(legacyProductId)) {
           const product = await findCanonicalProductForLegacy(transaction, legacyProductId);
           canonicalProductId = product?.Id || null;
-          variantId = product?.DefaultVariantId || null;
-          const variantResult = variantId && await transaction.request()
-            .input("VariantId", sql.UniqueIdentifier, variantId)
+          const requestedVariantId = variantIdKey(item.variantId) || product?.DefaultVariantId;
+          const variantResult = requestedVariantId && await transaction.request()
+            .input("VariantId", sql.UniqueIdentifier, requestedVariantId)
+            .input("ProductId", sql.UniqueIdentifier, canonicalProductId)
             .query(`
-              SELECT [CostPrice] FROM [Commerce].[ProductVariants] WHERE [Id] = @VariantId;
+              SELECT [Id], [CostPrice] FROM [Commerce].[ProductVariants]
+              WHERE [Id] = @VariantId AND [ProductId] = @ProductId;
             `);
+          variantId = normalizeResult(variantResult)[0]?.Id ?? null;
           const cost = normalizeResult(variantResult)[0]?.CostPrice;
           canonicalCost = cost == null ? null : Number(cost);
         }
@@ -3269,7 +3332,7 @@ async function saveProductAddress(pool, productId, address) {
 }
 
 let cjImportTableEnsured = false;
-const cjImportSyncColumnsCache = { loaded: false, columns: new Set() };
+const cjImportOptionalColumnsCache = { loaded: false, columns: new Set() };
 async function ensureCjImportsTable(pool) {
   if (cjImportTableEnsured) return true;
   try {
@@ -3282,30 +3345,30 @@ async function ensureCjImportsTable(pool) {
   }
 }
 
-async function getCjImportSyncColumns(pool) {
-  if (cjImportSyncColumnsCache.loaded) return cjImportSyncColumnsCache.columns;
+async function getCjImportOptionalColumns(pool) {
+  if (cjImportOptionalColumnsCache.loaded) return cjImportOptionalColumnsCache.columns;
   try {
     const result = await pool.request().query(`
       SELECT COLUMN_NAME
       FROM INFORMATION_SCHEMA.COLUMNS
       WHERE TABLE_SCHEMA = 'Integration'
         AND TABLE_NAME = 'CjImportMappings'
-        AND COLUMN_NAME IN ('CjShopId', 'CjProductSaved', 'CjConnectionStatus', 'CjConnectionError', 'CjLastSyncedAt');
+        AND COLUMN_NAME IN (
+          'CjShopId', 'CjProductSaved', 'CjConnectionStatus', 'CjConnectionError', 'CjLastSyncedAt',
+          'CjRrpMin', 'CjRrpMax'
+        );
     `);
-    normalizeResult(result).forEach((row) => {
-      const name = String(row.COLUMN_NAME || row.column_name || "").trim();
-      if (name) cjImportSyncColumnsCache.columns.add(name.toLowerCase());
-    });
+    cjImportOptionalColumnsCache.columns = new Set(normalizeResult(result)
+      .map((row) => String(row.COLUMN_NAME || row.column_name || "").trim().toLowerCase()));
+    cjImportOptionalColumnsCache.loaded = true;
   } catch (err) {
-    console.warn("Unable to inspect CJ import sync columns:", err && err.message ? err.message : err);
-  } finally {
-    cjImportSyncColumnsCache.loaded = true;
+    console.warn("Unable to inspect optional CJ import columns:", err && err.message ? err.message : err);
   }
-  return cjImportSyncColumnsCache.columns;
+  return cjImportOptionalColumnsCache.columns;
 }
 
 async function updateCjImportSyncState(pool, pid, sync = {}) {
-  const columns = await getCjImportSyncColumns(pool);
+  const columns = await getCjImportOptionalColumns(pool);
   const updates = [];
   const request = pool.request()
     .input("Pid", sql.NVarChar(120), String(pid || "").trim())
@@ -3385,6 +3448,10 @@ function getCjImportPublicError(err) {
   const code = String(err?.code || "").toUpperCase();
   const message = String(err?.message || "");
 
+  if (code === "CJ_IMPORT_CATALOG_CONFLICT" || [2601, 2627, 50005].includes(err?.number)) {
+    return { status: 409, error: "A product or variant SKU is already linked to another catalog record. Check the existing imports before retrying." };
+  }
+
   if (code === "CJ_IMPORT_SCHEMA_MISSING" || code === "SCHEMA_MIGRATION_REQUIRED") {
     return {
       status: 503,
@@ -3453,7 +3520,7 @@ function normalizeCjCommentList(value) {
     .filter((entry) => entry.text || entry.images.length);
 }
 
-function normalizeCjProductData(raw, pid) {
+function normalizeCjProductData(raw, pid, { includeLookupDetails = false } = {}) {
   if (!raw) {
     return null;
   }
@@ -3489,27 +3556,6 @@ function normalizeCjProductData(raw, pid) {
     Array.isArray(container?.relatedCategoryList) && container.relatedCategoryList.length
       ? container.relatedCategoryList[0]
       : null;
-
-  const parsePriceRange = (value) => {
-    if (value === undefined || value === null) return { min: null, max: null, text: null };
-    if (typeof value === "number") {
-      return Number.isFinite(value) ? { min: value, max: value, text: value.toFixed(2) } : { min: null, max: null, text: null };
-    }
-    const input = String(value).trim();
-    if (!input) return { min: null, max: null, text: null };
-
-    const direct = Number(input);
-    if (Number.isFinite(direct)) return { min: direct, max: direct, text: direct.toFixed(2) };
-
-    const matches = input.match(/(\d+(?:\.\d+)?)/g) || [];
-    const nums = matches.map((m) => Number(m)).filter((n) => Number.isFinite(n));
-    if (!nums.length) return { min: null, max: null, text: null };
-
-    const min = Math.min(...nums);
-    const max = Math.max(...nums);
-    const text = min === max ? min.toFixed(2) : `${min.toFixed(2)} - ${max.toFixed(2)}`;
-    return { min, max, text };
-  };
 
   const descriptionSource =
     rich.description ||
@@ -3563,33 +3609,17 @@ function normalizeCjProductData(raw, pid) {
     rich.threeCategoryName ||
     rich.categoryId ||
     "Dropshipping";
-  const brand = hideSupplierBranding(
-    rich.brand ||
-    rich.vendorName ||
-    rich.storeName ||
-    rich.supplierName,
-    configuredStoreName()
-  );
+  const brandName = resolveCjBrandName(descriptionSource, rich, candidate, detailData, { brandName: raw.cjBrandName });
+  const supplierName = firstCjText(
+    rich.supplierNameEn, candidate?.supplierNameEn, detailData?.supplierNameEn,
+    rich.supplierName, candidate?.supplierName, detailData?.supplierName
+  ) || null;
 
-  const priceRange = parsePriceRange(
-    rich.price ??
-      rich.nowPrice ??
-      rich.sellPrice ??
-      rich.wholesalePrice ??
-      rich.costPrice ??
-      rich.goodsPrice ??
-      rich.salePrice ??
-      rich.variantSellPrice ??
-      rich.variantPrice
-  );
-  const stockValue = Number(
-    rich.stock ??
-      rich.warehouseInventoryNum ??
-      rich.inventory ??
-      rich.qty ??
-      rich.quantity ??
-      rich.storageNum ??
-      rich.totalInventoryNum
+  const supplierInventory = raw.cjInventory;
+  const inventoryByVariant = new Map(
+    (Array.isArray(supplierInventory?.variantInventories) ? supplierInventory.variantInventories : [])
+      .filter((variant) => variant?.vid)
+      .map((variant) => [String(variant.vid).toLowerCase(), resolveCjStock(variant)])
   );
 
   // CJ can return variants under multiple keys. Collect all variant records
@@ -3603,22 +3633,38 @@ function normalizeCjProductData(raw, pid) {
       });
       return records;
     }
-    Object.values(value).forEach((child) => collectVariantRecords(child, depth + 1, records));
+    Object.entries(value).forEach(([key, child]) => {
+      if (key !== "cjInventory" && key !== "variantInventories") collectVariantRecords(child, depth + 1, records);
+    });
     return records;
   };
   const allVariantSources = [
     ...collectVariantRecords(rich),
     ...collectVariantRecords(detailData),
     ...collectVariantRecords(raw),
+    ...(Array.isArray(detailData?.variants) ? detailData.variants.filter(Boolean) : []),
   ];
-  const variants = [...new Map(allVariantSources.map((variant, index) => {
-    const variantPrice = parsePriceRange(variant?.price ?? variant?.sellPrice ?? variant?.variantSellPrice ?? variant?.variantPrice ?? variant?.costPrice ?? variant?.variantCostPrice);
-    const variantSku = variant?.variantSku || variant?.sku || variant?.productSku || variant?.variantSKU || variant?.code;
-    const variantName = variant?.variantNameEn || variant?.variantName || variant?.name || variant?.label || `Variant ${index + 1}`;
-    const variantStock = Number(variant?.stock ?? variant?.inventory ?? variant?.quantity ?? variant?.warehouseInventoryNum ?? variant?.totalInventoryNum);
+  const variants = [...new Map(allVariantSources.filter((variant) => variant !== listItem).map((variant, index) => {
+    const variantSku = firstCjText(variant.variantSku, variant.variantSKU, variant.sku, variant.skuCode, variant.productSku, variant.code);
+    const variantId = String(variant.vid || variant.variantId || variant.id || variantSku || index);
+    const variantName = resolveCjVariantName(variant) || variantSku || `Variant ${index + 1}`;
+    const stock = inventoryByVariant.get(variantId.toLowerCase()) ?? resolveCjStock(variant);
     const variantImage = extractCjImageUrls([variant?.image, variant?.imageUrl, variant?.variantImage, variant?.variantImageUrl, variant?.img, variant?.mainImage])[0] || cover;
-    return { id: String(variant?.vid || variant?.variantId || variant?.id || variantSku || index), sku: String(variantSku || `${pid}-${index + 1}`).trim(), name: String(variantName).trim(), price: Number.isFinite(variantPrice.min) ? variantPrice.min : (Number.isFinite(priceRange.min) ? priceRange.min : 0), stock: Number.isFinite(variantStock) ? variantStock : (Number.isFinite(stockValue) ? stockValue : 0), image: variantImage };
-  }).filter((variant) => variant.sku).map((variant) => [variant.sku, variant])).values()];
+    return {
+      id: variantId,
+      sku: String(variantSku || `${pid}-${index + 1}`).trim(),
+      name: variantName,
+      stock,
+      image: variantImage,
+      ...resolveCjVariantPrices(variant),
+    };
+  }).filter((variant) => variant.sku).map((variant) => [variant.sku.toLowerCase(), variant])).values()];
+  const { sourcePrice, rrp } = resolveCjProductPrices(variants, rich, candidate, detailData);
+  const lookupSku = String(pid).trim().toLowerCase();
+  const matchingVariant = variants.find((variant) => variant.sku.toLowerCase() === lookupSku);
+  const lookupRrp = matchingVariant?.rrp ?? rrp;
+  const stock = matchingVariant ? matchingVariant.stock : resolveCjStock(supplierInventory) ??
+    resolveCjStock(rich) ?? resolveCjStock(candidate) ?? sumCjStock(variants.map((variant) => variant.stock));
 
   const uniqImages = [...new Set(images)];
 
@@ -3628,15 +3674,27 @@ function normalizeCjProductData(raw, pid) {
     name,
     description,
     category,
-    brand,
-    price: Number.isFinite(priceRange.min) ? priceRange.min : null,
-    priceMin: Number.isFinite(priceRange.min) ? priceRange.min : null,
-    priceMax: Number.isFinite(priceRange.max) ? priceRange.max : null,
-    priceText: priceRange.text,
+    brand: brandName,
+    price: sourcePrice.min,
+    priceMin: sourcePrice.min,
+    priceMax: sourcePrice.max,
+    priceText: sourcePrice.text,
+    ...(includeLookupDetails ? {
+      brandName,
+      supplierName,
+      buyPrice: matchingVariant?.sourcePrice.min ?? sourcePrice.min,
+      rrpMin: lookupRrp.min,
+      rrpMax: lookupRrp.max,
+      rrpText: lookupRrp.text,
+    } : {}),
     image: cover || placeholder,
     images: uniqImages.length ? uniqImages : cover ? [cover] : [placeholder],
-    stock: Number.isFinite(stockValue) ? stockValue : 0,
-    variants,
+    stock,
+    variants: variants.map(({ sourcePrice: quote, rrp: suggested, ...variant }) => ({
+      ...variant,
+      price: quote.min ?? sourcePrice.min ?? 0,
+      ...(includeLookupDetails ? { buyPrice: quote.min, rrp: suggested.min, rrpText: suggested.text } : {}),
+    })),
     address: rich.warehouseName || rich.address || rich.location || "",
     buyerReviews,
     buyerReviewTotal: Number.isFinite(reportedBuyerReviewTotal) ? Math.max(0, reportedBuyerReviewTotal) : buyerReviews.length,
@@ -3699,11 +3757,13 @@ function queueCjRequest(task) {
   return run;
 }
 
-async function cjFetchJson(url, { method = "GET", headers = {} } = {}) {
+async function cjFetchJson(url, { method = "GET", headers = {}, body, signal } = {}) {
   const fetchFn = typeof fetch === "function" ? fetch : null;
   if (!fetchFn) return { ok: false, status: 0, payload: null, retryAfterSeconds: null };
 
-  const response = await queueCjRequest(() => fetchFn(url, { method, headers }));
+  const response = await queueCjRequest(() => fetchFn(url, {
+    method, headers, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }));
   const retryAfterSeconds = response.status === 429 ? getRetryAfterSeconds(response) : null;
   const payload = await response.json().catch(() => null);
   return { ok: response.ok, status: response.status, payload, retryAfterSeconds };
@@ -3818,11 +3878,6 @@ async function fetchCjProduct(pid) {
   }
   if (cached) cjProductLookupCache.delete(input.toLowerCase());
 
-  const cacheResult = (payload) => {
-    if (payload) cjProductLookupCache.set(input.toLowerCase(), { createdAt: Date.now(), payload });
-    return payload;
-  };
-
   const base =
     process.env.CJ_API_BASE_URL ||
     process.env.CJ_API_BASE ||
@@ -3846,6 +3901,42 @@ async function fetchCjProduct(pid) {
 
   const headers = { "Content-Type": "application/json", "CJ-Access-Token": accessToken };
 
+  const cacheResult = async (payload) => {
+    if (!payload) return null;
+    const product = normalizeCjProductData(payload, input);
+    const cjProductId = extractCjProductId(payload, shouldTreatAsPid ? input : "");
+    if (cjProductId && product && !product.brand) {
+      try {
+        const details = await cjFetchJson("https://developers.cjdropshipping.com/api2.0/v1/product/productDetail/query", {
+          method: "POST", headers, body: { id: cjProductId }, signal: AbortSignal.timeout(5000),
+        });
+        const data = details.payload?.data;
+        if (details.ok && details.payload?.result === true && data &&
+            firstCjText(data.id).toLowerCase() === cjProductId.toLowerCase()) {
+          const cjBrandName = resolveCjBrandName(data.description, data);
+          if (cjBrandName) payload = { ...payload, cjBrandName };
+        }
+      } catch (error) {
+        console.warn("CJ brand detail lookup skipped:", error?.name || "Error");
+      }
+    }
+    if (cjProductId && product && (product.stock === null || product.variants.some((variant) => variant.stock === null))) {
+      try {
+        const inventory = await cjFetchJson(
+          `https://developers.cjdropshipping.com/api2.0/v1/product/stock/getInventoryByPid?pid=${encodeURIComponent(cjProductId)}`,
+          { headers }
+        );
+        if (inventory.ok && inventory.payload?.result !== false && inventory.payload?.success !== false && inventory.payload?.data) {
+          payload = { ...payload, cjInventory: inventory.payload.data };
+        }
+      } catch (error) {
+        console.warn("CJ inventory lookup skipped:", error?.name || "Error");
+      }
+    }
+    cjProductLookupCache.set(input.toLowerCase(), { createdAt: Date.now(), payload });
+    return payload;
+  };
+
   const fetchAllCjVariants = async (lookup, headers, lookupKey = "pid") => {
     const variantsBase = process.env.CJ_API_VARIANTS_URL || "https://developers.cjdropshipping.com/api2.0/v1/product/variant/query";
     const url = `${variantsBase}${variantsBase.includes("?") ? "&" : "?"}${lookupKey}=${encodeURIComponent(String(lookup || "").trim())}`;
@@ -3855,7 +3946,7 @@ async function fetchCjProduct(pid) {
     return response.ok && response.payload?.result && Array.isArray(data) ? data : [];
   };
 
-  const tryDetail = async (candidate, preferredKey = "") => {
+  const tryDetail = async (candidate, preferredKey = "", knownVariants = null) => {
     const value = String(candidate || "").trim();
     if (!value) return null;
     // CJ accepts one of pid/productSku/variantSku. Sending the same lookup
@@ -3876,15 +3967,17 @@ async function fetchCjProduct(pid) {
         // CJ exposes the authoritative complete list through variant/query.
         // Fetch it by PID and merge it into the response used by the dashboard.
         try {
-          const variantList = await fetchAllCjVariants(reviewPid, headers);
+          const variantList = knownVariants ?? await fetchAllCjVariants(reviewPid, headers);
           if (variantList.length && payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
-            payload.data = { ...payload.data, variants: variantList };
+            const detailVariants = payload.data.variants ?? payload.data.product?.variants ??
+              payload.data.productInfo?.variants ?? payload.data.stanProducts;
+            payload.data = { ...payload.data, variants: mergeCjVariantDetails(variantList, detailVariants) };
           }
         } catch (variantError) {
           if (variantError?.name === "CjRateLimitError") throw variantError;
           console.warn("CJ variant lookup failed:", variantError?.message || variantError);
         }
-        return attachCjProductContent(payload, reviewPid, headers);
+        return knownVariants ? payload : attachCjProductContent(payload, reviewPid, headers);
       }
     }
     return null;
@@ -3895,15 +3988,21 @@ async function fetchCjProduct(pid) {
     // Product query accepts both productSku and variantSku and returns the
     // product PID. This is more reliable than listV2, which may return only
     // one matching variant for a SKU family.
-    // For a product SKU, this endpoint is the authoritative source and
-    // returns the whole SKU family. Avoid the detail endpoint here because it
-    // is rate-limited more aggressively by CJ.
+    // The variant endpoint returns the whole SKU family. Product detail
+    // can also supply the brand, supplier name, and more complete variant names.
     const productSkuVariants = await fetchAllCjVariants(input, headers, "productSku");
     if (productSkuVariants.length) {
+      try {
+        const detail = await tryDetail(input, "productSku", productSkuVariants);
+        if (detail) return cacheResult(detail);
+      } catch (error) {
+        console.warn("CJ product details lookup skipped:", error?.name || "Error");
+      }
       return cacheResult({
         result: true,
         data: {
           productSku: input,
+          pid: productSkuVariants.find((variant) => variant?.pid)?.pid,
           variants: productSkuVariants,
           image: productSkuVariants[0]?.variantImage || productSkuVariants[0]?.image || "",
           nameEn: productSkuVariants[0]?.variantNameEn || input,
@@ -3967,46 +4066,111 @@ async function fetchCjProduct(pid) {
 }
 
 
-async function upsertCjImportMapping(pool, pid, productId, price, rawJson) {
-  const serializedRawJson = rawJson ? JSON.stringify(rawJson) : null;
-  await pool
+async function upsertCjImportMapping(pool, pid, productId, price, product) {
+  const columns = await getCjImportOptionalColumns(pool);
+  const hasRrp = columns.has("cjrrpmin") && columns.has("cjrrpmax");
+  const request = pool
     .request()
     .input("Pid", sql.NVarChar(120), pid)
     .input("ProductId", sql.Int, productId)
     .input("Price", sql.Decimal(18, 2), Number(price) || 0)
-    .input("RawJson", sql.NVarChar(sql.MAX), serializedRawJson)
-    .query(`
+    .input("RawJson", sql.NVarChar(sql.MAX), JSON.stringify(product.raw));
+  if (hasRrp) {
+    const fitsColumn = product.rrpMin >= 0.0001 && product.rrpMax < 1e15;
+    request
+      .input("CjRrpMin", sql.Decimal(19, 4), fitsColumn ? product.rrpMin : null)
+      .input("CjRrpMax", sql.Decimal(19, 4), fitsColumn ? product.rrpMax : null);
+  }
+  await request.query(`
       MERGE [Integration].[CjImportMappings] AS target
       USING (SELECT @Pid AS Pid) AS source
       ON target.Pid = source.Pid
       WHEN MATCHED THEN
         UPDATE SET ProductId = @ProductId, Price = @Price, RawJson = @RawJson, UpdatedAt = GETDATE()
+          ${hasRrp ? ", CjRrpMin = @CjRrpMin, CjRrpMax = @CjRrpMax" : ""}
       WHEN NOT MATCHED THEN
-        INSERT (Pid, ProductId, Price, RawJson) VALUES (@Pid, @ProductId, @Price, @RawJson);
+        INSERT (Pid, ProductId, Price, RawJson${hasRrp ? ", CjRrpMin, CjRrpMax" : ""})
+        VALUES (@Pid, @ProductId, @Price, @RawJson${hasRrp ? ", @CjRrpMin, @CjRrpMax" : ""});
     `);
 }
 
-async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, desiredBuyPrice = null) {
-  const normalized = normalizeCjProductData(cjPayload, pid);
+async function findCjImportCatalogProduct(pool, pid, mappedProductId) {
+  const result = await pool.request()
+    .input("SKU", sql.NVarChar(123), `CJ-${pid}`)
+    .query(`
+      DECLARE @CanonicalId UNIQUEIDENTIFIER, @Slug NVARCHAR(255), @LegacyId INT;
+      SELECT @CanonicalId = [Id], @Slug = [Slug]
+      FROM [Commerce].[Products] WITH (UPDLOCK, HOLDLOCK)
+      WHERE [SKU] = @SKU;
+
+      IF @CanonicalId IS NOT NULL
+      BEGIN
+        IF OBJECT_ID(N'[Commerce].[LegacyProductInventoryMappings]', N'U') IS NOT NULL
+          SELECT @LegacyId = [LegacyProductId]
+          FROM [Commerce].[LegacyProductInventoryMappings] WITH (UPDLOCK, HOLDLOCK)
+          WHERE [ProductId] = @CanonicalId;
+
+        IF @LegacyId IS NULL AND LEFT(@Slug, 7) = N'legacy-'
+          SET @LegacyId = TRY_CONVERT(INT, SUBSTRING(@Slug, 8, 248));
+
+        SELECT @CanonicalId AS [Id], @Slug AS [Slug], @LegacyId AS [LegacyProductId],
+               p.[PID] AS [LiveProductId], p.[Alt], imported.[Pid] AS [ImportPid]
+        FROM (VALUES (@LegacyId)) prior([Id])
+        LEFT JOIN [dbo].[Products_tbl] p WITH (UPDLOCK, HOLDLOCK) ON p.[PID] = prior.[Id]
+        LEFT JOIN [Integration].[CjImportMappings] imported ON imported.[ProductId] = prior.[Id];
+      END;
+    `);
+  const product = normalizeResult(result)[0];
+  if (!product) return null;
+  const reference = pid.toLowerCase();
+  const sameImport = String(product.ImportPid ?? "").trim().toLowerCase() === reference;
+  const generatedSlug = product.LegacyProductId > 0 && product.Slug === `legacy-${product.LegacyProductId}`;
+  const liveCjProduct = sameImport || String(product.Alt ?? "").trim().toLowerCase() === `cj:${reference}`;
+  if (
+    !generatedSlug ||
+    (product.ImportPid && !sameImport) ||
+    (product.LiveProductId && (!liveCjProduct || (mappedProductId && mappedProductId !== product.LiveProductId)))
+  ) {
+    throw Object.assign(new Error("CJ catalog product is linked to another import"), { code: "CJ_IMPORT_CATALOG_CONFLICT" });
+  }
+  return product;
+}
+
+async function relinkCjImportCatalogProduct(pool, product, legacyProductId) {
+  if (!product || product.LegacyProductId === legacyProductId) return;
+  await pool.request()
+    .input("CanonicalId", sql.UniqueIdentifier, product.Id)
+    .input("OldLegacyId", sql.Int, product.LegacyProductId)
+    .input("NewLegacyId", sql.Int, legacyProductId)
+    .input("Slug", sql.NVarChar(255), `legacy-${legacyProductId}`)
+    .query(`
+      IF EXISTS (SELECT 1 FROM [dbo].[Products_tbl] WHERE [PID] = @OldLegacyId)
+        THROW 50005, 'Cannot replace a live CJ catalog mapping', 1;
+
+      IF OBJECT_ID(N'[Commerce].[LegacyProductInventoryMappings]', N'U') IS NOT NULL
+        UPDATE [Commerce].[LegacyProductInventoryMappings]
+        SET [LegacyProductId] = @NewLegacyId, [UpdatedAt] = SYSUTCDATETIME()
+        WHERE [ProductId] = @CanonicalId AND [LegacyProductId] = @OldLegacyId;
+
+      UPDATE [Commerce].[Products]
+      SET [Slug] = @Slug, [UpdatedAt] = SYSUTCDATETIME()
+      WHERE [Id] = @CanonicalId;
+    `);
+}
+
+async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, normalized, desiredBuyPrice = null) {
   const price = Number.isFinite(Number(desiredSalePrice))
     ? Number(desiredSalePrice)
     : Number.isFinite(normalized.price)
     ? normalized.price
     : 0;
-  const buyPrice = Number.isFinite(Number(desiredBuyPrice))
-    ? Number(desiredBuyPrice)
-    : Number.isFinite(normalized.price)
-    ? normalized.price
-    : 0;
+  const buyPrice = desiredBuyPrice ?? normalized.buyPrice ?? 0;
 
   const schemaOk = await ensureProductsSchemaForCj(pool);
 
   const categoryDb = schemaOk
     ? normalized.category || "Dropshipping"
     : truncateString(normalized.category || "Dropshipping", 50);
-  const brandDb = schemaOk
-    ? normalized.brand || configuredStoreName()
-    : truncateString(normalized.brand || configuredStoreName(), 50);
   const nameDb = schemaOk
     ? normalized.name || `CJ Product ${pid}`
     : truncateString(normalized.name || `CJ Product ${pid}`, 50);
@@ -4021,17 +4185,32 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
   const existing = await pool
     .request()
     .input("Pid", sql.NVarChar(120), pid)
-    .query("SELECT ProductId FROM [Integration].[CjImportMappings] WITH (UPDLOCK, HOLDLOCK) WHERE Pid = @Pid");
-
-  const existingRows = normalizeResult(existing);
+    .query(`
+      SELECT p.[PID] AS [LiveProductId]
+      FROM [Integration].[CjImportMappings] map WITH (UPDLOCK, HOLDLOCK)
+      LEFT JOIN [dbo].[Products_tbl] p ON p.[PID] = map.[ProductId]
+      WHERE map.[Pid] = @Pid;
+    `);
+  const mappedProductId = normalizeResult(existing)[0]?.LiveProductId ?? null;
+  const catalogReady = await getCanonicalCatalogState(pool);
+  const mappedCanonical = catalogReady && mappedProductId && await findCanonicalProductForLegacy(pool, mappedProductId);
+  const catalogProduct = catalogReady && !mappedCanonical
+    ? await findCjImportCatalogProduct(pool, pid, mappedProductId)
+    : null;
+  const existingProductId = mappedProductId ?? catalogProduct?.LiveProductId;
+  const current = existingProductId ? await loadProductById(pool, existingProductId) : null;
+  const existingBrand = resolveCjBrandName("", { brand: current?.brand });
+  const brandDb = truncateString(
+    hideSupplierBranding(normalized.brand) || hideSupplierBranding(existingBrand) || "Generic",
+    schemaOk ? 100 : 50
+  );
   const imagesRaw = Array.isArray(normalized.images)
     ? normalized.images.filter((img) => typeof img === "string" && img.trim().length > 0)
     : [];
   const address = typeof normalized.address === "string" ? normalized.address : "";
 
-  if (existingRows.length) {
-    const productId = Number(existingRows[0].ProductId);
-    const current = await loadProductById(pool, productId);
+  if (existingProductId) {
+    const productId = Number(existingProductId);
     const stockColumn = await getProductStockColumn(pool);
 
     const setClauses = [
@@ -4048,7 +4227,7 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
       .request()
       .input("ProductId", sql.Int, productId)
       .input("Category", sql.NVarChar(100), categoryDb || current?.category || "Dropshipping")
-      .input("Brand", sql.NVarChar(100), brandDb || current?.brand || configuredStoreName())
+      .input("Brand", sql.NVarChar(100), brandDb)
       .input("Name", sql.NVarChar(255), nameDb || current?.name || `CJ Product ${pid}`)
       .input("Description", sql.NVarChar(sql.MAX), descriptionDb || current?.description || "")
       .input("Price", sql.Decimal(18, 2), price)
@@ -4066,6 +4245,7 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
       WHERE PID = @ProductId
     `);
 
+    await relinkCjImportCatalogProduct(pool, catalogProduct, productId);
     await persistLegacyPricing(pool, productId, { buyPrice, salePrice: price });
     await ensureCanonicalProductForLegacy(pool, productId, {
       name: nameDb,
@@ -4076,7 +4256,7 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
       salePrice: price,
       stock: Number.isFinite(normalized.stock) ? normalized.stock : current?.stock ?? 0,
       currency: "USD",
-      sku: current?.sku || `CJ-${pid}`,
+      sku: `CJ-${pid}`,
     }, [imgDb, ...imagesRaw]);
 
     const imagesForDb = [...new Set([imgDb, ...imagesRaw])]
@@ -4091,7 +4271,7 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
       await saveProductAddress(pool, productId, address);
     }
 
-    await upsertCjImportMapping(pool, pid, productId, buyPrice, normalized.raw);
+    await upsertCjImportMapping(pool, pid, productId, buyPrice, normalized);
 
     const updated = await loadProductById(pool, productId);
     if (updated) {
@@ -4143,8 +4323,9 @@ async function insertOrUpdateCjProduct(pool, pid, desiredSalePrice, cjPayload, d
     await saveProductAddress(pool, insertedId, address);
   }
 
-  await upsertCjImportMapping(pool, pid, insertedId, buyPrice, normalized.raw);
+  await upsertCjImportMapping(pool, pid, insertedId, buyPrice, normalized);
 
+  await relinkCjImportCatalogProduct(pool, catalogProduct, insertedId);
   await persistLegacyPricing(pool, insertedId, { buyPrice, salePrice: price });
   await ensureCanonicalProductForLegacy(pool, insertedId, {
     name: nameDb,
@@ -4169,6 +4350,7 @@ async function persistSelectedCjVariants(pool, legacyProductId, selectedVariants
   const product = await findCanonicalProductForLegacy(pool, Number(legacyProductId));
   const productId = product?.Id;
   if (!productId) return;
+  const stockBySku = new Map((fallback.variants ?? []).map(({ sku, stock }) => [sku.toLowerCase(), stock]));
   for (const variant of selectedVariants) {
     const sku = String(variant.sku || "").trim().slice(0, 100);
     if (!sku) continue;
@@ -4177,29 +4359,51 @@ async function persistSelectedCjVariants(pool, legacyProductId, selectedVariants
       .input("CostPrice", sql.Decimal(19, 4), numericValue(variant.buyPrice, fallback.buyPrice || 0))
       .input("SellingPrice", sql.Decimal(19, 4), numericValue(variant.salePrice, fallback.salePrice || 0))
       .input("Currency", sql.Char(3), "USD")
-      .input("AvailableQuantity", sql.Decimal(19, 4), Math.max(0, numericValue(variant.stock, 0)));
+      .input("AvailableQuantity", sql.Decimal(19, 4), stockBySku.get(sku.toLowerCase()) ?? null);
     const existing = await request.query("SELECT TOP 1 [Id] FROM [Commerce].[ProductVariants] WHERE [ProductId] = @ProductId AND [SKU] = @SKU");
     const variantId = normalizeResult(existing)[0]?.Id;
     if (variantId) {
-      await request.input("VariantId", sql.UniqueIdentifier, variantId).query("UPDATE [Commerce].[ProductVariants] SET [VariantName]=@VariantName,[CostPrice]=@CostPrice,[SellingPrice]=@SellingPrice,[AvailableQuantity]=@AvailableQuantity,[UpdatedAt]=SYSUTCDATETIME() WHERE [Id]=@VariantId AND [ProductId]=@ProductId");
+      await request.input("VariantId", sql.UniqueIdentifier, variantId).query(`
+        UPDATE [Commerce].[ProductVariants]
+        SET [VariantName] = @VariantName, [CostPrice] = @CostPrice, [SellingPrice] = @SellingPrice,
+            [AvailableQuantity] = COALESCE(@AvailableQuantity, [AvailableQuantity]), [UpdatedAt] = SYSUTCDATETIME()
+        WHERE [Id] = @VariantId AND [ProductId] = @ProductId;
+      `);
     } else {
-      await request.query("INSERT INTO [Commerce].[ProductVariants] ([ProductId],[SKU],[VariantName],[Status],[CostPrice],[SellingPrice],[Currency],[AvailableQuantity]) VALUES (@ProductId,@SKU,@VariantName,N'Active',@CostPrice,@SellingPrice,@Currency,@AvailableQuantity)");
+      await request.query(`
+        INSERT INTO [Commerce].[ProductVariants]
+          ([ProductId], [SKU], [VariantName], [Status], [CostPrice], [SellingPrice], [Currency], [AvailableQuantity])
+        VALUES (@ProductId, @SKU, @VariantName, N'Active', @CostPrice, @SellingPrice, @Currency, COALESCE(@AvailableQuantity, 0));
+      `);
     }
   }
 }
+
+function normalizeSavedCjImport(rawJson, pid) {
+  if (!rawJson) return null;
+  try {
+    return normalizeCjProductData(JSON.parse(rawJson), pid, { includeLookupDetails: true });
+  } catch (_error) {
+    // Older imports can lack a complete supplier payload.
+    return null;
+  }
+}
+
 async function loadCjImports(pool) {
   const ensured = await ensureCjImportsTable(pool);
   if (!ensured) return [];
   try {
-    const syncColumns = await getCjImportSyncColumns(pool);
+    const columns = await getCjImportOptionalColumns(pool);
     const optionalSelects = [
       ["cjshopid", "map.CjShopId"],
       ["cjproductsaved", "map.CjProductSaved"],
       ["cjconnectionstatus", "map.CjConnectionStatus"],
       ["cjconnectionerror", "map.CjConnectionError"],
       ["cjlastsyncedat", "map.CjLastSyncedAt"],
+      ["cjrrpmin", "map.CjRrpMin"],
+      ["cjrrpmax", "map.CjRrpMax"],
     ]
-      .filter(([column]) => syncColumns.has(column))
+      .filter(([column]) => columns.has(column))
       .map(([, expression]) => expression)
       .join(",\n              ");
     const result = await pool.request().query(`
@@ -4213,21 +4417,20 @@ async function loadCjImports(pool) {
     const imagesMap = await loadProductImages(pool);
     const pricingMap = await loadCanonicalProductPricing(pool, rows.map((row) => row.ProductId));
     return rows.map((row) => {
-      let cjProduct = null;
-      try {
-        cjProduct = row.RawJson ? normalizeCjProductData(JSON.parse(row.RawJson), row.Pid) : null;
-      } catch (_error) {
-        // The product record and any previously stored images remain available for older imports.
-      }
+      const cjProduct = normalizeSavedCjImport(row.RawJson, row.Pid);
       const images = [...new Set([...(imagesMap.get(Number(row.ProductId)) || []), ...(cjProduct?.images || [])])];
       const salePrice = numericValue(firstDefined(pricingMap.get(Number(row.ProductId))?.salePrice, row.SalePrice, row.Price), 0);
       const buyPrice = numericValue(firstDefined(pricingMap.get(Number(row.ProductId))?.buyPrice, row.BuyPrice, row.ImportedPrice), 0);
+      const rrpMin = row.CjRrpMin ?? cjProduct?.rrpMin ?? null;
+      const rrpMax = row.CjRrpMax ?? cjProduct?.rrpMax ?? null;
       return {
         pid: row.Pid,
         productId: row.ProductId,
         price: salePrice,
         salePrice,
         buyPrice,
+        rrpMin,
+        rrpMax,
         unitProfit: salePrice - buyPrice,
         createdAt: row.CreatedAt ?? null,
         updatedAt: row.UpdatedAt ?? null,
@@ -4244,15 +4447,24 @@ async function loadCjImports(pool) {
   }
 }
 
-async function loadCjStorefrontContent(pool) {
-  const ensured = await ensureCjImportsTable(pool);
-  if (!ensured) return new Map();
+async function loadCjStorefrontContent(pool, productId) {
+  const scoped = productId !== undefined;
+  if (scoped && !cjImportTableEnsured) {
+    const result = await pool.request().query(
+      "SELECT CASE WHEN OBJECT_ID(N'[Integration].[CjImportMappings]', N'U') IS NULL THEN 0 ELSE 1 END AS [Ready]"
+    );
+    if (normalizeResult(result)[0]?.Ready !== 1) return new Map();
+    cjImportTableEnsured = true;
+  }
+  if (!scoped && !(await ensureCjImportsTable(pool))) return new Map();
 
   try {
-    const result = await pool.request().query(`
+    const request = pool.request();
+    if (scoped) request.input("ProductId", sql.Int, productId);
+    const result = await request.query(`
       SELECT ProductId, Pid, RawJson
       FROM [Integration].[CjImportMappings]
-      WHERE RawJson IS NOT NULL;
+      WHERE RawJson IS NOT NULL${scoped ? " AND ProductId = @ProductId" : ""};
     `);
     const contentByProductId = new Map();
 
@@ -4278,6 +4490,7 @@ async function loadCjStorefrontContent(pool) {
 
     return contentByProductId;
   } catch (err) {
+    if (scoped) throw err;
     console.warn("Unable to load CJ storefront content:", err && err.message ? err.message : err);
     return new Map();
   }
@@ -4286,8 +4499,9 @@ async function loadCjStorefrontContent(pool) {
 // Variants selected during import are persisted in the canonical catalog. Keep
 // the storefront backed by that source as well as the original CJ payload so
 // prices, stock, and the selected variant survive after an import is refreshed.
-async function loadCanonicalProductVariants(pool, pricingMap) {
-  const legacyIds = new Map([...pricingMap].map(([legacyId, pricing]) => [pricing.canonicalProductId, legacyId]));
+async function loadCanonicalProductVariants(pool, products, strict = false, { includeBuyPrice = false } = {}) {
+  const legacyIds = new Map([...products].map(([legacyId, product]) => [variantIdKey(product.canonicalProductId), legacyId]));
+  legacyIds.delete(null);
   if (!legacyIds.size) return new Map();
 
   const request = pool.request();
@@ -4303,7 +4517,7 @@ async function loadCanonicalProductVariants(pool, pricingMap) {
              v.[Id] AS VariantId,
              v.[SKU],
              v.[VariantName],
-             v.[SellingPrice],
+             v.[SellingPrice],${includeBuyPrice ? "\n             v.[CostPrice]," : ""}
              v.[Currency],
              v.[AvailableQuantity],
              vi.[Url] AS VariantImage
@@ -4320,7 +4534,7 @@ async function loadCanonicalProductVariants(pool, pricingMap) {
     `);
     const variantsByProduct = new Map();
     for (const row of normalizeResult(result)) {
-      const productId = legacyIds.get(row.ProductId);
+      const productId = legacyIds.get(variantIdKey(row.ProductId));
       if (!Number.isInteger(productId)) continue;
       const variant = {
         id: String(row.VariantId || ""),
@@ -4331,6 +4545,7 @@ async function loadCanonicalProductVariants(pool, pricingMap) {
         stock: numericValue(row.AvailableQuantity, 0),
         image: String(row.VariantImage || ""),
       };
+      if (includeBuyPrice) variant.buyPrice = numericValue(row.CostPrice);
       if (!variant.id || !variant.sku) continue;
       const current = variantsByProduct.get(productId) || [];
       current.push(variant);
@@ -4338,9 +4553,78 @@ async function loadCanonicalProductVariants(pool, pricingMap) {
     }
     return variantsByProduct;
   } catch (error) {
+    if (strict) throw error;
     console.warn("Unable to load canonical product variants:", error?.message || error);
     return new Map();
   }
+}
+
+function loadCartVariantSelections(pool, cart, products, options) {
+  const selectedProductIds = new Set(cart.filter((item) => item.variantId).map((item) => Number(item.productId)));
+  const selectedProducts = new Map([...products].filter(([id]) => selectedProductIds.has(id)));
+  return loadCanonicalProductVariants(pool, selectedProducts, true, options);
+}
+
+async function findCjVariantProduct(pool, productId, forUpdate = false) {
+  const result = await pool.request()
+    .input("ProductId", sql.Int, productId)
+    .query(`
+      SELECT map.[ProductId]${forUpdate ? "" : ", map.[Pid], map.[RawJson]"}
+      FROM [Integration].[CjImportMappings] map ${forUpdate ? "WITH (UPDLOCK, HOLDLOCK)" : ""}
+      INNER JOIN [dbo].[Products_tbl] p ON p.[PID] = map.[ProductId]
+      WHERE map.[ProductId] = @ProductId;
+    `);
+  const mapping = normalizeResult(result)[0];
+  if (!mapping) return null;
+  const product = await findCanonicalProductForLegacy(pool, productId);
+  return { canonicalProductId: product?.Id, variantId: product?.DefaultVariantId, pid: mapping.Pid, rawJson: mapping.RawJson };
+}
+
+async function updateCjVariants(transaction, productId, product, edits) {
+  if (!product.canonicalProductId) return false;
+  const updates = await transaction.request()
+    .input("ProductId", sql.UniqueIdentifier, product.canonicalProductId)
+    .input("Edits", sql.NVarChar(sql.MAX), JSON.stringify(edits))
+    .query(`
+      UPDATE v SET
+        [VariantName] = COALESCE(edit.[Name], v.[VariantName]),
+        [SellingPrice] = COALESCE(edit.[SalePrice], v.[SellingPrice]),
+        [CostPrice] = COALESCE(edit.[BuyPrice], v.[CostPrice]),
+        [UpdatedAt] = SYSUTCDATETIME()
+      OUTPUT INSERTED.[Id]
+      FROM [Commerce].[ProductVariants] v
+      INNER JOIN OPENJSON(@Edits) WITH (
+        [Id] UNIQUEIDENTIFIER '$.id',
+        [Name] NVARCHAR(255) '$.name',
+        [SalePrice] DECIMAL(19,4) '$.salePrice',
+        [BuyPrice] DECIMAL(19,4) '$.buyPrice'
+      ) edit ON edit.[Id] = v.[Id]
+      WHERE v.[ProductId] = @ProductId AND v.[Status] = N'Active';
+    `);
+  if (normalizeResult(updates).length !== edits.length) return false;
+
+  const defaultEdit = edits.find(({ id }) => id === variantIdKey(product.variantId));
+  if (defaultEdit?.salePrice !== undefined || defaultEdit?.buyPrice !== undefined) {
+    await persistLegacyPricing(transaction, productId, defaultEdit);
+  }
+  if (defaultEdit?.salePrice !== undefined) {
+    await transaction.request()
+      .input("ProductId", sql.Int, productId)
+      .input("Price", sql.Decimal(18, 2), defaultEdit.salePrice)
+      .query(`
+        IF OBJECT_ID(N'[dbo].[Products_tbl]', N'U') IS NOT NULL
+          UPDATE [dbo].[Products_tbl] SET [Price] = @Price WHERE [PID] = @ProductId;
+      `);
+  }
+  await transaction.request()
+    .input("ProductId", sql.Int, productId)
+    .input("BuyPrice", sql.Decimal(18, 2), defaultEdit?.buyPrice ?? null)
+    .query(`
+      UPDATE [Integration].[CjImportMappings]
+      SET [Price] = COALESCE(@BuyPrice, [Price]), [UpdatedAt] = GETDATE()
+      WHERE [ProductId] = @ProductId;
+    `);
+  return true;
 }
 
 function parseImageList(value) {
@@ -5318,7 +5602,7 @@ router.get("/api/orders", requireAuth, async (req, res) => {
   try {
     const pool = await getPool();
     const orders = await loadOrdersForUser(pool, String(req.user.id));
-    res.json({ orders });
+    res.json({ orders: orders.map(publicOrder) });
   } catch (err) {
     console.error("/api/orders error", err);
     res.status(500).json({ error: "Unable to load orders" });
@@ -5342,7 +5626,7 @@ router.get("/api/orders/track/:orderId", requireCheckoutIdentity, async (req, re
       console.warn("CJ tracking sync failed", error?.name || "unknown_error");
     }
     const tracking = await loadOrderTracking(pool, req.checkoutUserId, syncedOrder);
-    res.json({ order: { ...syncedOrder, tracking: { ...tracking, sync } } });
+    res.json({ order: { ...publicOrder(syncedOrder), tracking: { ...tracking, sync } } });
   } catch (err) {
     console.error("/api/orders/track error", err);
     res.status(500).json({ error: "Unable to track order" });
@@ -5628,7 +5912,7 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
         orderId: existingOrder.id,
       }).catch((error) => console.warn("Unable to schedule order confirmation email:", error?.message || error));
       void runCustomerEmailAutomationOnce({ pool: checkoutPool }).catch((error) => console.warn("Unable to deliver order confirmation email:", error?.message || error));
-      return res.json({ ok: true, order: fulfilledOrder, fulfillment, idempotent: true });
+      return res.json({ ok: true, order: publicOrder(fulfilledOrder), fulfillment, idempotent: true });
     }
     if (durable.payment_status !== "Paid") return res.status(402).json({ error: "Payment webhook confirmation is required before creating the order" });
     cart = JSON.parse(durable.cart_json);
@@ -5706,6 +5990,7 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
     estimatedDelivery: addOrderDays(new Date(), shippingDeliveryDays(shippingAddress.shippingWindow)),
     items: cart.map((item) => ({
       productId: item.productId,
+      ...(item.variantId ? { variantId: item.variantId } : {}),
       sku: item.sku,
       title: item.title,
       image: item.image || null,
@@ -5780,7 +6065,7 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
     payment.status = "consumed";
     await mutateCartState(pool, userId, (state) => ({ ...state, cart: [], coupon: null }));
     await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "completed" });
-    res.json({ ok: true, order: fulfilledOrder, fulfillment });
+    res.json({ ok: true, order: publicOrder(fulfilledOrder), fulfillment });
   } catch (err) {
     console.error("/api/orders/create error", err);
     await releaseDurableOrderClaim(checkoutPool, durable.id).catch(() => {});
@@ -5934,23 +6219,26 @@ router.delete("/api/saved-products/:productId", requireAuth, async (req, res) =>
 
 async function hydrateCart(pool, cart) {
   const products = await loadProductsByIds(pool, cart.map((item) => item.productId));
+  const variants = await loadCartVariantSelections(pool, cart, products);
   return cart.map((item) => {
     const product = products.get(Number(item.productId));
+    const variant = findSelectedCartVariant(variants, item);
     const hasVariant = Boolean(item.variantId || item.variantName);
-    const price = hasVariant ? (Number(item.price) || 0) : (Number(product?.salePrice ?? product?.price ?? item.price) || 0);
+    const price = variant?.price ?? (hasVariant ? (Number(item.price) || 0) : (Number(product?.salePrice ?? product?.price ?? item.price) || 0));
     return {
-      ...item,
+      ...withoutItemCost(item),
       title: product?.name ?? item.title ?? "Item",
       category: product?.category ?? item.category ?? "Collection",
       brand: product?.brand ?? item.brand ?? configuredStoreName(),
-      sku: hasVariant ? (item.sku ?? product?.sku ?? product?.id ?? item.productId) : (product?.sku ?? item.sku ?? product?.id ?? item.productId),
+      sku: variant?.sku ?? (hasVariant ? (item.sku ?? product?.sku ?? product?.id ?? item.productId) : (product?.sku ?? item.sku ?? product?.id ?? item.productId)),
+      variantName: variant?.name ?? item.variantName,
       price,
-      salePrice: Number(product?.salePrice ?? price) || price,
-      buyPrice: product?.buyPrice ?? item.buyPrice ?? null,
+      salePrice: variant?.price ?? (Number(product?.salePrice ?? price) || price),
+      buyPrice: product?.buyPrice ?? null,
       unitProfit: product?.unitProfit ?? null,
       originalPrice: product?.originalPrice ?? item.originalPrice ?? null,
-      image: hasVariant ? (item.image ?? product?.img ?? "") : (product?.img ?? item.image ?? ""),
-      stock: product?.stock ?? null,
+      image: variant?.image || (hasVariant ? (item.image ?? product?.img ?? "") : (product?.img ?? item.image ?? "")),
+      stock: variant?.stock ?? product?.stock ?? null,
     };
   });
 }
@@ -6283,7 +6571,7 @@ router.post("/api/cart/save-item", requireCheckoutIdentity, async (req, res) => 
       savedGuest: req.user ? value.savedGuest : savedItems,
     }));
     const items = await hydrateCart(pool, state.cart);
-    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)), savedItems });
+    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)), savedItems: savedItems.map(withoutItemCost) });
   } catch (err) {
     console.error("/api/cart/save-item error", err);
     res.status(500).json({ error: "Unable to save item" });
@@ -6546,6 +6834,12 @@ router.post("/api/reviews", maybeAttachUser, async (req, res) => {
         VALUES (@CustomerId, @CustomerName, @CustomerEmail, @Rating, @Title, @ReviewText, N'Pending', 0, NULL);
       `);
     const review = normalizeReviewRow(normalizeResult(result)[0] || {});
+    await recordDashboardNotification({
+      title: "New customer review",
+      message: "A customer review is waiting for approval.",
+      path: "/dashboard/reviews",
+      eventKey: `review-pending:${review.id}`,
+    }, pool);
     res.status(201).json({ ok: true, review, status: "Pending", message: "Thank you. Your review is waiting for approval." });
   } catch (err) {
     console.error("/api/reviews POST error:", err);
@@ -6585,6 +6879,65 @@ router.get("/api/cj/shops", requireIntegrationsManage, async (_req, res) => {
     res.status(502).json({ error: "Unable to load CJ shops", detail: provider.error, code: provider.code });
   }
 });
+
+async function handleCjProductVariants(req, res) {
+  const productId = parseBoundedInteger(req.params.productId, { min: 1, max: 2147483647 });
+  if (productId == null) return res.status(400).json({ error: "Invalid product ID." });
+
+  let edits;
+  if (req.method === "PATCH") {
+    try {
+      edits = parseVariantEdits(req.body?.variants);
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+  }
+
+  let transaction;
+  try {
+    const pool = await getPool();
+    if (!(await ensureCjImportsTable(pool)) || !(await getCanonicalCatalogState(pool, true))) {
+      return res.status(503).json({ error: "CJ variant editing requires the catalog and import tables." });
+    }
+    if (edits) {
+      transaction = pool.transaction();
+      await transaction.begin();
+    }
+
+    const product = await findCjVariantProduct(transaction ?? pool, productId, Boolean(transaction));
+    if (!product) {
+      if (transaction) await transaction.rollback();
+      return res.status(404).json({ error: "Imported product not found." });
+    }
+    if (!transaction) {
+      const variants = await loadCanonicalProductVariants(pool, new Map([[productId, product]]), true, { includeBuyPrice: true });
+      const cjProduct = normalizeSavedCjImport(product.rawJson, product.pid);
+      const rrpBySku = new Map(cjProduct?.variants.map(({ sku, rrpText }) => [sku.toLowerCase(), rrpText]));
+      return res.set("Cache-Control", "no-store").json({
+        variants: (variants.get(productId) || []).map(({ id, sku, name, price, buyPrice }) => ({
+          id, sku, name, salePrice: price, buyPrice, rrpText: rrpBySku.get(sku.toLowerCase()) ?? null,
+        })),
+      });
+    }
+    if (!(await updateCjVariants(transaction, productId, product, edits))) {
+      await transaction.rollback();
+      return res.status(409).json({ error: "A variant is no longer available for this product. Reopen the editor and try again." });
+    }
+    await transaction.commit();
+    return res.json({ ok: true });
+  } catch (error) {
+    if (transaction) await transaction.rollback().catch(() => {});
+    if (error?.number === 8115) {
+      return res.status(400).json({ error: "A price exceeds the catalog’s supported range." });
+    }
+    console.error("CJ product variant request failed:", error?.code || error?.name);
+    return res.status(500).json({ error: edits ? "Unable to save product variants." : "Unable to load product variants." });
+  }
+}
+
+router.route("/api/cj/products/:productId/variants")
+  .get(requireIntegrationsManage, handleCjProductVariants)
+  .patch(requireIntegrationsManage, handleCjProductVariants);
 
 // Retry a live CJ submission (for example after a temporary balance or
 // provider failure) without ever creating a second CJ order for the same
@@ -6789,11 +7142,12 @@ router.post("/api/cj/lookup", requireIntegrationsManage, async (req, res) => {
     }
 
     const cjData = await fetchCjProduct(pid);
-    const normalized = normalizeCjProductData(cjData, pid);
+    const normalized = normalizeCjProductData(cjData, pid, { includeLookupDetails: true });
     if (!normalized) {
       return res.status(404).json({ error: "Unable to find CJ product" });
     }
-    res.json({ product: normalized, fetched: true });
+    const brand = normalized.brandName ?? "Generic";
+    res.json({ product: { ...normalized, brand, brandName: brand }, fetched: true });
   } catch (err) {
     if (err && err.name === "CjRateLimitError") {
       return res.status(429).json({
@@ -7003,16 +7357,17 @@ router.post("/api/cj/import", requireIntegrationsManage, async (req, res) => {
       throw error;
     }
     const cjData = await fetchCjProduct(pid);
-    if (!cjData || !normalizeCjProductData(cjData, pid)) {
+    const normalized = normalizeCjProductData(cjData, pid, { includeLookupDetails: true });
+    if (!normalized) {
       return res.status(404).json({ error: "Unable to find CJ product" });
     }
     const transaction = pool.transaction();
     await transaction.begin();
     let product;
     try {
-      product = await insertOrUpdateCjProduct(transaction, pid, salePrice, cjData, buyPrice);
+      product = await insertOrUpdateCjProduct(transaction, pid, salePrice, normalized, buyPrice);
       if (!product?.id) throw new Error("CJ import did not return a product ID");
-      await persistSelectedCjVariants(transaction, product.id, selectedVariants, { salePrice, buyPrice });
+      await persistSelectedCjVariants(transaction, product.id, selectedVariants, { salePrice, buyPrice, variants: normalized.variants });
       await transaction.commit();
     } catch (error) {
       await transaction.rollback().catch(() => {});
@@ -7415,6 +7770,121 @@ router.get("/api/home", async (req, res) => {
   }
 });
 
+function hydrateStorefrontProduct(row, { imagesMap, addressMap, pricingMap, cjContentMap, canonicalVariantsMap }) {
+  const numericRowId = Number(row.PID ?? row.id);
+  const product = mapProductRow(row, pricingMap.get(numericRowId));
+  const numericId = Number(row.PID ?? row.id ?? product.id);
+  if (Number.isFinite(numericId)) {
+    const cjContent = cjContentMap.get(numericId);
+    product.images = [...new Set([...(imagesMap.get(numericId) || []), ...(cjContent?.images || [])])];
+    product.address = addressMap.get(numericId) || "";
+    if (cjContent) {
+      product.isCjProduct = true;
+      product.cjPid = cjContent.cjPid;
+      product.buyerReviews = cjContent.buyerReviews;
+      product.buyerReviewTotal = cjContent.buyerReviewTotal;
+      const rawVariants = cjContent.variants || [];
+      const canonicalVariants = canonicalVariantsMap.get(numericId) || [];
+      product.variants = canonicalVariants.length
+        ? canonicalVariants.map((variant) => {
+          const rawVariant = rawVariants.find((item) => String(item.sku || "").toLowerCase() === variant.sku.toLowerCase());
+          return { ...variant, image: variant.image || rawVariant?.image || "" };
+        })
+        : rawVariants;
+      if (cjContent.description) {
+        product.description = cjContent.description;
+      }
+    } else {
+      product.variants = canonicalVariantsMap.get(numericId) || [];
+    }
+  } else {
+    product.images = [];
+    product.address = "";
+  }
+  return product;
+}
+
+async function loadRelatedStorefrontCards(pool, productId, category, slug) {
+  if (typeof category !== "string" || !category.trim() || category.length > 255) return [];
+  try {
+    const result = await pool.request()
+      .input("Category", sql.NVarChar(255), category)
+      .input("ProductId", sql.Int, productId)
+      .query(`
+        SELECT TOP (4) [PID], [Name], [Category], [Img], [Price]
+        FROM [dbo].[Products_tbl]
+        WHERE [Category] = @Category AND [PID] <> @ProductId
+        ORDER BY [PID] ASC;
+      `);
+    const rows = normalizeResult(result);
+    const pricing = await loadCanonicalProductPricing(pool, rows.map((row) => row.PID), true);
+    const slugs = new Set([slug]);
+    return rows.flatMap((row) => {
+      const { id, name, category: cardCategory, img, price, currency } = mapProductRow(row, pricing.get(Number(row.PID)));
+      const cardSlug = legacyProductSlug(name);
+      if (!cardSlug || slugs.has(cardSlug)) return [];
+      slugs.add(cardSlug);
+      return [{ id, name, slug: cardSlug, category: cardCategory, img, price, currency }];
+    });
+  } catch (error) {
+    console.warn("Related storefront products unavailable:", error?.code || error?.name || "Error");
+    return [];
+  }
+}
+
+router.get("/api/shop/categories", createStorefrontCategoriesHandler(async () => {
+  const pool = await getPool();
+  const result = await pool.request().query(`
+    SELECT DISTINCT LTRIM(RTRIM([Category])) AS [Category]
+    FROM [dbo].[Products_tbl]
+    WHERE [Category] IS NOT NULL AND LTRIM(RTRIM([Category])) <> N''
+    ORDER BY [Category] ASC;
+  `);
+  return normalizeResult(result);
+}));
+
+router.get("/api/shop/catalog", createStorefrontCatalogHandler(async (filters) => {
+  const pool = await getPool();
+  const hasImages = await ensureProductImagesTable(pool, true);
+  return readStorefrontCatalogRows(pool, sql, filters, hasImages ? productImagesTableName : null);
+}, async (rows) => {
+  if (!rows.length) return new Map();
+  return loadCanonicalProductPricing(await getPool(), rows.map(({ PID }) => PID), true, null);
+}));
+
+router.get("/api/shop/product/:slug", createStorefrontProductHandler(async (slug) => {
+  const pool = await getPool();
+  const productId = await findLegacyProductId(slug, async (afterId, pageSize) => {
+    const result = await pool.request()
+      .input("PageSize", sql.Int, pageSize)
+      .input("AfterId", sql.Int, afterId)
+      .query(`
+        SELECT TOP (@PageSize) [PID], [Name]
+        FROM [dbo].[Products_tbl]
+        WHERE @AfterId IS NULL OR [PID] > @AfterId
+        ORDER BY [PID] ASC;
+      `);
+    return normalizeResult(result);
+  });
+  if (productId === null) return null;
+
+  const result = await pool.request().input("ProductId", sql.Int, productId)
+    .query("SELECT TOP (1) * FROM [dbo].[Products_tbl] WHERE [PID] = @ProductId");
+  const row = normalizeResult(result)[0];
+  if (!row || legacyProductSlug(row.Name ?? row.name) !== slug) throw new Error("Catalog product changed during lookup");
+  const [imagesMap, pricingMap, cjContentMap, relatedProducts] = await Promise.all([
+    loadProductImages(pool, productId),
+    loadCanonicalProductPricing(pool, [productId], true),
+    loadCjStorefrontContent(pool, productId),
+    loadRelatedStorefrontCards(pool, productId, row.Category ?? row.category, slug),
+  ]);
+  const variantsMap = await loadCanonicalProductVariants(pool, pricingMap, true);
+  const product = hydrateStorefrontProduct(row, {
+    imagesMap, addressMap: new Map(), pricingMap, cjContentMap, canonicalVariantsMap: variantsMap,
+  });
+  return publicStorefrontProduct(product, { canonicalVariants: !!variantsMap.get(productId)?.length, relatedProducts });
+}));
+
 // Shop route
 router.get("/api/shop", async (req, res) => {
   try {
@@ -7430,39 +7900,7 @@ router.get("/api/shop", async (req, res) => {
     ]);
     const canonicalVariantsMap = await loadCanonicalProductVariants(pool, pricingMap);
 
-    const products = rows.map((row) => {
-      const numericRowId = Number(row.PID ?? row.id);
-      const product = mapProductRow(row, pricingMap.get(numericRowId));
-      const numericId = Number(row.PID ?? row.id ?? product.id);
-      if (Number.isFinite(numericId)) {
-        const cjContent = cjContentMap.get(numericId);
-        product.images = [...new Set([...(imagesMap.get(numericId) || []), ...(cjContent?.images || [])])];
-        product.address = addressMap.get(numericId) || "";
-        if (cjContent) {
-          product.isCjProduct = true;
-          product.cjPid = cjContent.cjPid;
-          product.buyerReviews = cjContent.buyerReviews;
-          product.buyerReviewTotal = cjContent.buyerReviewTotal;
-          const rawVariants = cjContent.variants || [];
-          const canonicalVariants = canonicalVariantsMap.get(numericId) || [];
-          product.variants = canonicalVariants.length
-            ? canonicalVariants.map((variant) => {
-              const rawVariant = rawVariants.find((item) => String(item.sku || "").toLowerCase() === variant.sku.toLowerCase());
-              return { ...variant, image: variant.image || rawVariant?.image || "" };
-            })
-            : rawVariants;
-          if (cjContent.description) {
-            product.description = cjContent.description;
-          }
-        } else {
-          product.variants = canonicalVariantsMap.get(numericId) || [];
-        }
-      } else {
-        product.images = [];
-        product.address = "";
-      }
-      return product;
-    });
+    const products = rows.map((row) => hydrateStorefrontProduct(row, { imagesMap, addressMap, pricingMap, cjContentMap, canonicalVariantsMap }));
 
     res.json(products);
   } catch (err) {

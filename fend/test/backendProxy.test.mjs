@@ -37,14 +37,14 @@ test("ordinary backend connection failures stay 502", async (t) => {
 test("catalog keeps query, cookies, cache policy, upstream status and body", async (t) => {
   backend(t);
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(url, "http://backend.test/api/shop?page=2");
+    assert.equal(url, "http://backend.test/api/shop/catalog?after=2");
     assert.equal(init.headers.get("cookie"), "session=example");
     assert.equal(init.cache, "no-store");
     assert.ok(init.signal instanceof AbortSignal);
     return new Response("upstream message", { status: 503 });
   });
-  const req = new Request("http://store.test/api/shop?page=2", { headers: { cookie: "session=example" } });
-  const res = await proxyRequest(req, ["api", "shop"]);
+  const req = new Request("http://store.test/api/shop/catalog?after=2", { headers: { cookie: "session=example" } });
+  const res = await proxyRequest(req, ["api", "shop", "catalog"]);
   assert.equal(res.status, 503);
   assert.equal(await res.text(), "upstream message");
 });

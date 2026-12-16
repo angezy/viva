@@ -2,7 +2,7 @@
 
 import React from 'react'
 
-export default function AppBar({ onToggleSidebar, onSignOut, siteName = 'Your Store', role = 'owner' }) {
+export default function AppBar({ onToggleSidebar, onSignOut, notifications, siteName = 'Your Store', role = 'owner' }) {
   return (
     <header style={{
       height: 64,
@@ -39,9 +39,10 @@ export default function AppBar({ onToggleSidebar, onSignOut, siteName = 'Your St
         </span>
       </button>
 
-      <div style={{ fontWeight: 700 }}>{siteName} {role === 'admin' ? 'Operator' : 'Owner'} Dashboard</div>
+      <div style={{ fontWeight: 700, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{siteName} {role === 'admin' ? 'Operator' : 'Owner'} Dashboard</div>
 
-      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div style={{ marginLeft: 'auto', paddingLeft: 8, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+        {notifications}
         <button
           onClick={onSignOut}
           style={{

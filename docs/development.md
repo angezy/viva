@@ -29,6 +29,14 @@ Google sign-in requires migration 022. In the Google Cloud OAuth web client, reg
 
 Express includes a DB-aware `GET /api/health` in [homeroute](../bend/routes/homeroute.js). Production startup validates security settings, starts the email worker alongside HTTP, and closes the pool at shutdown. Review the [security deployment runbook](../SECURITY_DEPLOYMENT_RUNBOOK.md) for restore rehearsal, attachment migration, scanner rollout, and monitoring. Migration plans, verification commands, and upload dry runs may still connect to a database or inspect files. Read the script and confirm the target before invoking it.
 
+## Dashboard browser push
+
+Apply [migration 023](../database/migrations/023_dashboard_notifications.sql) through the normal database release process, then install the locked backend dependencies and deploy both apps. The notification drawer works with the database migration alone.
+
+To enable browser push, generate one stable VAPID key pair with `npm exec --prefix bend -- web-push generate-vapid-keys`. Set `DASHBOARD_PUSH_PUBLIC_KEY`, `DASHBOARD_PUSH_PRIVATE_KEY`, and `DASHBOARD_PUSH_SUBJECT` in the backend environment using the [backend example](../bend/.env.example). Use a real `mailto:` contact or public HTTPS URL for the subject and keep the private key on the server. Serve the dashboard over HTTPS in production and allow outbound HTTPS to the browser push services listed in [dashboardPush](../bend/utils/dashboardPush.js). Changing the key pair requires owners to enable push again on their browsers. [Web Push library](https://github.com/web-push-libs/web-push), [MDN PushManager](https://developer.mozilla.org/en-US/docs/Web/API/PushManager/subscribe).
+
+Owners enable or disable push in the bell drawer for each browser. An enabled browser can receive generic alerts with the dashboard tab closed. Push delivery is best effort. Details remain in the authenticated drawer, and read and dismiss actions apply to the shared owner feed.
+
 ## Verification
 
 | Scope | Smallest useful checks |

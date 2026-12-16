@@ -23,6 +23,7 @@ import { ProductGridSkeleton } from "./LoadingSkeletons";
 import { showCartAddedToast } from "./CartAddedToast";
 import { addToCart } from "../lib/apiClient";
 import { toast } from "../lib/notifications";
+import { catalogQuery, fetchCatalog, formatCatalogPrice } from "../lib/shopCatalog.mjs";
 
 const API_BASE_URL = "";
 
@@ -167,26 +168,18 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
     };
   }, [initialContent]);
 
-  // Load products from backend DB for live site
+  // The homepage displays one set of catalog cards.
   useEffect(() => {
-    let mounted = true;
-    queueMicrotask(() => setProductsLoading(true));
-    fetch("/api/shop")
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => {
-        if (mounted && Array.isArray(data)) {
-          setProductsFromDb(data);
-        }
+    const controller = new AbortController();
+    fetchCatalog(catalogQuery({ limit: 8 }), controller.signal)
+      .then(({ products }) => {
+        if (!controller.signal.aborted) setProductsFromDb(products);
       })
-      .catch(() => {
-        if (mounted) setProductsFromDb(null);
-      })
+      .catch(() => {})
       .finally(() => {
-        if (mounted) setProductsLoading(false);
+        if (!controller.signal.aborted) setProductsLoading(false);
       });
-    return () => {
-      mounted = false;
-    };
+    return () => controller.abort();
   }, []);
 
   const data = content || FALLBACK;
@@ -231,12 +224,11 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
       </IconButton>
     ) : null;
 
-  async function handleAddToCart(item, title, image, rawPrice) {
+  async function handleAddToCart(item, title, image) {
     const productId = item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title;
-    const price = typeof rawPrice === "number" ? rawPrice : Number.parseFloat(String(rawPrice).replace(/[^\d.-]/g, "")) || 0;
     setAddingProductId(String(productId));
     try {
-      await addToCart({ productId, title, price, image, quantity: 1 });
+      await addToCart({ productId, quantity: 1 });
       showCartAddedToast({ title, image });
     } catch (error) {
       toast.error(error.message === "unauthorized" ? "Cart session expired" : "Could not add item", {
@@ -488,18 +480,15 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                 item.Img ||
                 (Array.isArray(item.images) ? item.images[0] : null);
               const img = gallery[0] || resolveImage(primaryCandidate);
-              const rawPrice = item.price ?? item.Price ?? "";
-              const price =
-                typeof rawPrice === "number"
-                  ? `$${rawPrice.toFixed(2)}`
-                  : typeof rawPrice === "string" && rawPrice.trim().length
-                  ? rawPrice
-                  : "";
+              const rawPrice = item.price ?? item.Price;
+              const amount = productsSource === productsFromDb || typeof rawPrice !== "string"
+                ? rawPrice : rawPrice.trim().replace(/^\$/, "");
+              const price = formatCatalogPrice(amount, item.currency ?? item.Currency);
               const alt = item.alt || item.name || title;
-              const href = productHref(item, title);
+              const href = item.slug === null ? null : productHref(item, title);
                 return (
                   <Grid
-                    key={title}
+                    key={item.id ?? title}
                     sx={{ display: "flex", justifyContent: "center" }}
                     size={{
                       xs: 12,
@@ -524,12 +513,12 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                         "&:hover": { transform: "translateY(-3px)", boxShadow: "0 14px 30px rgba(43,43,43,0.12)" },
                       }}
                     >
-                      <Box
+                      {href && <Box
                         component={Link}
                         href={href}
                         aria-label={`View ${title}`}
                         sx={{ position: "absolute", inset: 0, zIndex: 1 }}
-                      />
+                      />}
                       <CardMedia
                         component="img"
                         height="220"
@@ -558,7 +547,7 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                           {title}
                         </Typography>
                         <Typography sx={{ color: "var(--color-text-secondary)", fontSize: "0.85rem", mb: 1 }}>
-                          {price}
+                          {price ?? "Price unavailable"}
                         </Typography>
                         <Box sx={{ mt: "auto" }}>
                           <Button
@@ -566,9 +555,9 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                             size="small"
                             onClick={(event) => {
                               event.stopPropagation();
-                              handleAddToCart(item, title, img, rawPrice);
+                              handleAddToCart(item, title, img);
                             }}
-                            disabled={addingProductId === String(item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title)}
+                            disabled={price === null || addingProductId === String(item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title)}
                             sx={{ mt: 1.5, borderRadius: 1.5, textTransform: "none", pointerEvents: "auto", position: "relative", zIndex: 3 }}
                           >
                             {addingProductId === String(item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title) ? "Adding..." : "Add to cart"}

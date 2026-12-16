@@ -53,8 +53,8 @@ export async function proxyRequest(request, upstreamPath) {
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
-  const isCatalogGet =
-    method === "GET" && upstreamPath.length === 2 && upstreamPath[0] === "api" && upstreamPath[1] === "shop";
+  const path = upstreamPath.join("/");
+  const isCatalogGet = method === "GET" && ["api/shop", "api/shop/catalog", "api/shop/categories"].includes(path);
   const deadline = isCatalogGet ? AbortSignal.timeout(CATALOG_GET_TIMEOUT_MS) : undefined;
 
   try {
@@ -70,7 +70,7 @@ export async function proxyRequest(request, upstreamPath) {
     }
 
     if (deadline) init.signal = deadline;
-    const upstream = await fetch(`${baseUrl}/${upstreamPath.join("/")}${requestUrl.search}`, init);
+    const upstream = await fetch(`${baseUrl}/${path}${requestUrl.search}`, init);
 
     const responseHeaders = new Headers();
     for (const name of FORWARDED_RESPONSE_HEADERS) {

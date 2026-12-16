@@ -1,7 +1,8 @@
 
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Container,
   Typography,
@@ -14,15 +15,16 @@ import {
   Chip,
   Stack,
   TextField,
+  MenuItem,
   IconButton,
   Alert,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
-import { addToCart, fetchSession } from "../lib/apiClient";
+import { addToCart } from "../lib/apiClient";
 import { toast } from "../lib/notifications";
 import { showCartAddedToast } from "../components/CartAddedToast";
-import { ProductGridSkeleton } from "../components/LoadingSkeletons";
-import { validateShopCatalog } from "../lib/shopCatalog.mjs";
+import { ProductGridSkeleton, ShopPageSkeleton } from "../components/LoadingSkeletons";
+import { catalogQuery, fetchCatalog, formatCatalogPrice, shopFilters } from "../lib/shopCatalog.mjs";
 
 const DEFAULT_SHOP_CONTENT = {
   hero: {
@@ -38,26 +40,35 @@ const DEFAULT_SHOP_CONTENT = {
   emptyMessage: "No products match your search.",
 };
 
-function slugify(value) {
-  return String(value || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+function shopHref(filters) {
+  const query = catalogQuery(filters);
+  return query ? `/shop?${query}` : "/shop";
 }
 
-function productHref(product, title) {
-  const explicitSlug = product.slug || product.Slug || product.handle || product.Handle;
-  const normalizedSlug = String(explicitSlug || "")
-    .replace(/^\/product\//, "")
-    .replace(/^\//, "")
-    .replace(/\/$/, "");
-  return `/product/${encodeURIComponent(slugify(normalizedSlug || title))}`;
+function useCatalog(query, attempt, enabled = true) {
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    fetchCatalog(query, controller.signal).then(
+      (page) => {
+        if (!controller.signal.aborted) setResult({ query, attempt, status: "ready", page });
+      },
+      () => {
+        if (!controller.signal.aborted) setResult({ query, attempt, status: "error" });
+      },
+    );
+    return () => controller.abort();
+  }, [query, attempt, enabled]);
+
+  return enabled && result?.query === query && result.attempt === attempt ? result : { status: "loading" };
 }
 
-function ShopProductCard({ product, title, description, price, image, trending = false, onAdd, adding = false }) {
+function ShopProductCard({ product, trending = false, onAdd, adding = false }) {
+  const price = formatCatalogPrice(product.price, product.currency);
+  const image = product.img || "https://placehold.co/400x300?text=Product";
+  const link = product.slug ? { component: Link, href: `/product/${product.slug}`, "aria-label": `View ${product.name}` } : {};
   return (
     <Card
       sx={{
@@ -76,8 +87,8 @@ function ShopProductCard({ product, title, description, price, image, trending =
         "&:hover": { transform: "translateY(-4px)", boxShadow: "0 20px 42px rgba(43,43,43,0.13)" },
       }}
     >
-      <Box component={Link} href={productHref(product, title)} sx={{ display: "flex", flex: 1, flexDirection: "column", color: "inherit", textDecoration: "none", "&:focus-visible": { outline: "3px solid var(--color-primary-light)", outlineOffset: -3 } }} aria-label={`View ${title}`}>
-        <CardMedia component="img" height={trending ? 180 : 220} image={image} alt={title} sx={{ objectFit: "cover" }} />
+      <Box {...link} sx={{ display: "flex", flex: 1, flexDirection: "column", color: "inherit", textDecoration: "none", "&:focus-visible": { outline: "3px solid var(--color-primary-light)", outlineOffset: -3 } }}>
+        <CardMedia component="img" height={trending ? 180 : 220} image={image} alt={product.name} loading="lazy" sx={{ objectFit: "cover" }} />
         <CardContent sx={{ flexGrow: 1, display: "flex", flexDirection: "column", minHeight: trending ? 190 : 210 }}>
           {trending && <Chip label="Trending" size="small" sx={{ alignSelf: "flex-start", mb: 1.5, backgroundColor: "var(--color-accent-soft)", color: "var(--color-accent-dark)", fontWeight: 700 }} />}
           <Typography
@@ -90,18 +101,18 @@ function ShopProductCard({ product, title, description, price, image, trending =
               overflow: "hidden",
             }}
           >
-            {title}
+            {product.name}
           </Typography>
           <Typography variant="body2" sx={{ color: "var(--color-text-secondary)", mb: 2, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-            {description}
+            {product.description}
           </Typography>
           <Typography variant="h6" color="primary.main" sx={{ mt: "auto", fontWeight: 800 }}>
-            ${price.toFixed ? price.toFixed(2) : price}
+            {price ?? "Price unavailable"}
           </Typography>
         </CardContent>
       </Box>
       <Box sx={{ px: 2, pb: 2 }}>
-        <Button fullWidth variant="contained" color="primary" size={trending ? "small" : "medium"} sx={{ borderRadius: 999 }} onClick={() => onAdd(product)} disabled={adding}>
+        <Button fullWidth variant="contained" color="primary" size={trending ? "small" : "medium"} sx={{ borderRadius: 999 }} onClick={() => onAdd(product, image)} disabled={adding || price === null}>
           {adding ? "Adding..." : "Add to Cart"}
         </Button>
       </Box>
@@ -109,14 +120,32 @@ function ShopProductCard({ product, title, description, price, image, trending =
   );
 }
 
-export default function ShopPage({ initialContent = null, editable = false, onEdit = {} }) {
-  const [products, setProducts] = useState([]);
-  const [catalogStatus, setCatalogStatus] = useState("loading");
+function PublicShop(props) {
+  const filters = shopFilters(useSearchParams());
+  return <ShopView {...props} filters={filters} updateFilters={(next) => window.history.pushState(null, "", shopHref(next))} />;
+}
+
+function ShopPreview(props) {
+  const [filters, updateFilters] = useState({});
+  return <ShopView {...props} filters={filters} updateFilters={updateFilters} />;
+}
+
+export default function ShopPage(props) {
+  if (props.editable) return <ShopPreview {...props} />;
+  return <Suspense fallback={<ShopPageSkeleton />}><PublicShop {...props} /></Suspense>;
+}
+
+function ShopView({ initialContent = null, editable = false, onEdit = {}, filters, updateFilters }) {
   const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [search, setSearch] = useState("");
-  const [sessionUser, setSessionUser] = useState(null);
+  const [categories, setCategories] = useState([]);
   const [pageContent, setPageContent] = useState(initialContent || DEFAULT_SHOP_CONTENT);
   const [addingProductId, setAddingProductId] = useState(null);
+  const { after, before, ...baseFilters } = filters;
+  const { search = "", category = "", sort = "newest" } = baseFilters;
+  const catalog = useCatalog(catalogQuery(filters), catalogAttempt);
+  const firstPage = (!after && !before) || (catalog.page?.products.length > 0 && !catalog.page.previousCursor);
+  const trending = useCatalog(catalogQuery({ ...baseFilters, limit: 8, collection: "trending" }), catalogAttempt, firstPage);
+  const trendingProducts = trending.page?.products || [];
 
   useEffect(() => {
     if (initialContent) {
@@ -135,83 +164,33 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
   }, [initialContent]);
 
   useEffect(() => {
-    const query = new URLSearchParams(window.location.search).get("search") || "";
-    queueMicrotask(() => setSearch(query));
-  }, []);
-
-  useEffect(() => {
     const controller = new AbortController();
-
-    async function loadProducts() {
-      try {
-        const response = await fetch("/api/shop", { signal: controller.signal });
-        if (!response.ok) throw new Error("Catalog request failed");
-        const data = validateShopCatalog(await response.json());
-        if (controller.signal.aborted) return;
-        setProducts(data);
-        setCatalogStatus("ready");
-      } catch {
-        if (!controller.signal.aborted) setCatalogStatus("error");
-      }
-    }
-
-    loadProducts();
+    fetch("/api/shop/categories", { signal: controller.signal, cache: "no-store" })
+      .then((response) => response.ok ? response.json() : null)
+      .then((values) => {
+        if (!controller.signal.aborted && Array.isArray(values)) {
+          setCategories(values.filter((value) => typeof value === "string" && value.length <= 255));
+        }
+      })
+      .catch(() => {});
     return () => controller.abort();
   }, [catalogAttempt]);
 
-  function retryCatalog() {
-    setCatalogStatus("loading");
-    setCatalogAttempt((attempt) => attempt + 1);
+  function focusCatalog() {
+    document.getElementById("browse-products-heading")?.focus();
   }
-
-  useEffect(() => {
-    fetchSession()
-      .then((session) => {
-        if (session?.user) setSessionUser(session.user);
-      })
-      .catch(() => {});
-  }, []);
 
   const shopContent = pageContent || DEFAULT_SHOP_CONTENT;
   const hero = { ...DEFAULT_SHOP_CONTENT.hero, ...(shopContent.hero || {}) };
+  const categoryOptions = [...new Set([...categories, category].filter(Boolean))];
 
-  const visibleProducts = useMemo(() => {
-    return products.filter((product) => {
-      const title = product.name || product.Name || product.title || "";
-      const matchesSearch = title.toLowerCase().includes(search.toLowerCase());
-      return matchesSearch;
-    });
-  }, [products, search]);
-
-  const trendingProducts = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return products.filter((product) => {
-      const title = product.name || product.Name || product.title || "";
-      return Boolean(product.isTrending ?? product.IsTrending ?? product.trending ?? product.Trending) &&
-        (!query || title.toLowerCase().includes(query));
-    });
-  }, [products, search]);
-
-  async function handleAddProduct(product) {
-    const title = product.name || product.Name || product.title || "Untitled";
-    const productId = product.id ?? product.PID ?? product.ProductId ?? title;
-    const price = typeof product.price === "number" ? product.price : Number(product.Price) || 0;
-    const firstImage = Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : null;
-    const image = firstImage || product.Img || product.IMG || product.img || product.image || product.imageUrl ||
-      "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80";
-    setAddingProductId(String(productId));
+  async function handleAddProduct(product, image) {
+    setAddingProductId(product.id);
     try {
-      await addToCart({
-        productId,
-        title,
-        price: Number(price) || 0,
-        image,
-        quantity: 1,
-      });
-      showCartAddedToast({ title, image });
+      await addToCart({ productId: product.id, quantity: 1 });
+      showCartAddedToast({ title: product.name, image });
     } catch (err) {
       if (err.message === "unauthorized") {
-        setSessionUser(null);
         toast.info("Cart session expired", { description: "Please try adding the item again." });
       } else {
         toast.error("Could not add item", { description: err.message || "Please try again." });
@@ -241,6 +220,14 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
       </IconButton>
     ) : null;
 
+  function paginationLink(label, cursor = {}) {
+    const next = { ...baseFilters, ...cursor };
+    const props = editable
+      ? { onClick: () => { updateFilters(next); focusCatalog(); } }
+      : { component: Link, href: shopHref(next), scroll: false, prefetch: false, onNavigate: focusCatalog };
+    return <Button {...props} variant="outlined">{label}</Button>;
+  }
+
   return (
     <Box sx={{ backgroundColor: "var(--color-background)", minHeight: "100vh", color: "var(--color-text-primary)" }}>
       <Box
@@ -262,11 +249,18 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
           <Typography variant="body1" sx={{ opacity: 0.8, mb: 4 }}>
             {hero.description || DEFAULT_SHOP_CONTENT.hero.description}
           </Typography>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} justifyContent="center">
+          <Stack component="form" role="search" aria-label="Shop catalog" direction={{ xs: "column", sm: "row" }} spacing={2} justifyContent="center" onSubmit={(event) => {
+            event.preventDefault();
+            const nextSearch = new FormData(event.currentTarget).get("search").trim();
+            updateFilters({ ...baseFilters, search: nextSearch });
+            focusCatalog();
+          }}>
             <TextField
+              key={search}
+              name="search"
               label={shopContent.searchPlaceholder || DEFAULT_SHOP_CONTENT.searchPlaceholder}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              defaultValue={search}
+              slotProps={{ htmlInput: { maxLength: 100 } }}
               variant="outlined"
               sx={{
                 minWidth: { xs: "100%", sm: 320 },
@@ -277,11 +271,11 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
               }}
             />
             <Button
+              type="submit"
               variant="contained"
               color="primary"
               size="large"
               sx={{ borderRadius: 999 }}
-              onClick={() => document.getElementById("shop-catalog")?.scrollIntoView({ behavior: "smooth" })}
             >
               {shopContent.ctaText || DEFAULT_SHOP_CONTENT.ctaText}
             </Button>
@@ -300,70 +294,58 @@ export default function ShopPage({ initialContent = null, editable = false, onEd
               The pieces everyone is talking about right now.
             </Typography>
             <Box sx={{ display: "flex", justifyContent: { xs: "safe center", md: "flex-start", lg: "safe center" }, gap: 2, overflowX: "auto", pb: 2, scrollbarWidth: "thin" }}>
-              {trendingProducts.map((product) => {
-                const title = product.name || product.Name || product.title || "Untitled";
-                const description = product.Description || product.description || "No description available.";
-                const price = typeof product.price === "number" ? product.price : Number(product.Price) || 0;
-                const firstImage = Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : null;
-                const image = firstImage || product.Img || product.IMG || product.img || product.image || product.imageUrl ||
-                  "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80";
-                const productId = product.id ?? product.PID ?? product.ProductId ?? title;
-                return <ShopProductCard key={`trending-${productId}`} product={product} title={title} description={description} price={price} image={image} trending onAdd={handleAddProduct} adding={addingProductId === String(productId)} />;
-              })}
+              {trendingProducts.map((product) => (
+                <ShopProductCard key={product.id} product={product} trending onAdd={handleAddProduct} adding={addingProductId === product.id} />
+              ))}
             </Box>
           </Box>
         )}
 
-        <Box id="browse-products" aria-busy={catalogStatus === "loading"} sx={{ scrollMarginTop: 24 }}>
-        <Typography variant="h5" sx={{ fontWeight: 800, mb: 3 }}>
-          {shopContent.catalogTitle || DEFAULT_SHOP_CONTENT.catalogTitle}
-        </Typography>
-        {catalogStatus === "loading" ? (
-          <ProductGridSkeleton count={8} cardHeight={500} imageHeight={220} columns={3} gridSpacing={3} />
-        ) : catalogStatus === "error" ? (
-          <Stack spacing={1.5} alignItems="flex-start">
-            <Alert severity="error">We could not load the catalog. Your search is still here.</Alert>
-            <Button type="button" variant="outlined" onClick={retryCatalog}>Try again</Button>
-          </Stack>
-        ) : visibleProducts.length === 0 ? (
-          <Typography variant="body1" color="text.secondary">
-            {shopContent.emptyMessage || DEFAULT_SHOP_CONTENT.emptyMessage}
+        <Box id="browse-products" component="section" aria-labelledby="browse-products-heading" sx={{ scrollMarginTop: 24 }}>
+          <Typography id="browse-products-heading" component="h2" variant="h5" tabIndex={-1} sx={{ fontWeight: 800, mb: 3, scrollMarginTop: 100 }}>
+            {shopContent.catalogTitle || DEFAULT_SHOP_CONTENT.catalogTitle}
           </Typography>
-        ) : (
-          <Grid container spacing={3} justifyContent="center">
-            {visibleProducts.map((product) => {
-              const title = product.name || product.Name || product.title || "Untitled";
-              const description = product.Description || product.description || "No description available.";
-              const price =
-                typeof product.price === "number"
-                  ? product.price
-                  : typeof product.Price === "number"
-                  ? product.Price
-                  : 0;
-              const firstImage =
-                Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : null;
-              const image =
-                firstImage ||
-                product.Img ||
-                product.IMG ||
-                product.img ||
-                product.image ||
-                product.imageUrl ||
-                "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80";
-
-              const productId = product.id ?? product.PID ?? product.ProductId ?? title;
-              return (
-                <Grid
-                  key={productId}
-                  size={{
-                    xs: 12,
-                    sm: 6,
-                    md: 4
-                  }}><ShopProductCard product={product} title={title} description={description} price={price} image={image} onAdd={handleAddProduct} adding={addingProductId === String(productId)} /></Grid>
-              );
-            })}
-          </Grid>
-        )}
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ mb: 3 }}>
+            <TextField select label="Category" value={category} onChange={(event) => updateFilters({ ...baseFilters, category: event.target.value })} size="small" sx={{ minWidth: 160 }}>
+              <MenuItem value="">All categories</MenuItem>
+              {categoryOptions.map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+            </TextField>
+            <TextField select label="Sort by" value={sort} onChange={(event) => updateFilters({ ...baseFilters, sort: event.target.value })} size="small" sx={{ minWidth: 160 }}>
+              <MenuItem value="newest">Newest first</MenuItem>
+              <MenuItem value="oldest">Oldest first</MenuItem>
+            </TextField>
+          </Stack>
+          <Box aria-busy={catalog.status === "loading"}>
+            {catalog.status === "loading" ? (
+              <ProductGridSkeleton count={8} cardHeight={500} imageHeight={220} columns={3} gridSpacing={3} />
+            ) : catalog.status === "error" ? (
+              <Stack spacing={1.5} alignItems="flex-start">
+                <Alert severity="error">We could not load the catalog. Your search is still here.</Alert>
+                <Button type="button" variant="outlined" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Try again</Button>
+              </Stack>
+            ) : catalog.page.products.length === 0 ? (
+              <Stack spacing={1.5} alignItems="flex-start">
+                <Typography role="status" color="text.secondary">{shopContent.emptyMessage || DEFAULT_SHOP_CONTENT.emptyMessage}</Typography>
+                {(after || before) && paginationLink("First page")}
+              </Stack>
+            ) : (
+              <>
+                <Grid container spacing={3} justifyContent="center">
+                  {catalog.page.products.map((product) => (
+                    <Grid key={product.id} size={{ xs: 12, sm: 6, md: 4 }}>
+                      <ShopProductCard product={product} onAdd={handleAddProduct} adding={addingProductId === product.id} />
+                    </Grid>
+                  ))}
+                </Grid>
+                {(catalog.page.previousCursor || catalog.page.nextCursor) && (
+                  <Stack component="nav" aria-label="Catalog pages" direction="row" spacing={1.5} justifyContent="center" sx={{ mt: 4 }}>
+                    {catalog.page.previousCursor && paginationLink("Previous page", { before: catalog.page.previousCursor })}
+                    {catalog.page.nextCursor && paginationLink("Next page", { after: catalog.page.nextCursor })}
+                  </Stack>
+                )}
+              </>
+            )}
+          </Box>
         </Box>
       </Container>
     </Box>

@@ -2,6 +2,7 @@ const express = require("express");
 const sql = require("mssql");
 const crypto = require("crypto");
 const { getPool } = require("../utils/dbConnection");
+const { recordDashboardNotification } = require("../utils/dashboardNotifications");
 
 const router = express.Router();
 let chatSchemaPromise = null;
@@ -422,6 +423,11 @@ router.post("/api/chat/handoff", async (req, res) => {
         .input("TelegramMessageId", sql.BigInt, Number(telegramMessage.message_id))
         .query("UPDATE dbo.chat_messages SET telegram_message_id = @TelegramMessageId WHERE message_id = @MessageId");
     }
+    await recordDashboardNotification({
+      title: "Live chat handoff",
+      message: "A customer requested a support specialist. The conversation is available in Telegram.",
+      eventKey: `chat-handoff:${conversationId}`,
+    }, pool);
     return res.json({ ok: true, humanSupport: true });
   } catch (error) {
     console.error("POST /api/chat/handoff", error && error.stack ? error.stack : error);

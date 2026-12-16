@@ -13,6 +13,7 @@ test("HTTP request code contains no active DDL", () => {
     "bend/routes/chatRoute.js",
     "bend/routes/dashboardRoute.js",
     "bend/utils/coupons.js",
+    "bend/utils/storefrontCatalog.js",
   ];
   for (const file of files) {
     assert.doesNotMatch(read(file), /\b(?:CREATE|ALTER|DROP)\s+(?:TABLE|INDEX|SCHEMA)\b/i, file);
