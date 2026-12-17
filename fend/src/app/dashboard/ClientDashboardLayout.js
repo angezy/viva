@@ -14,7 +14,7 @@ function DashboardAccessDenied() {
 
 function adminPathAllowed(pathname) {
   if (pathname === '/dashboard') return true
-  return ['/dashboard/orders', '/dashboard/order', '/dashboard/user', '/dashboard/tikects'].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+  return ['/dashboard/orders', '/dashboard/order', '/dashboard/user', '/dashboard/tikects', '/dashboard/notifications'].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
 }
 
 export default function ClientDashboardLayout({ children, user }) {
@@ -41,7 +41,7 @@ export default function ClientDashboardLayout({ children, user }) {
         <Sidebar open={open} onClose={close} siteName={siteName} role={role} />
         <main style={{ display: 'flex', flex: 1, flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden', background: '#f8fafc' }}>
           <AppBar onToggleSidebar={toggle} onSignOut={signOut} siteName={siteName} role={role}
-            notifications={role === 'owner' ? <NotificationsSection /> : null} />
+            notifications={<NotificationsSection />} />
           <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}>
             {role === 'admin' && !adminPathAllowed(pathname) ? <DashboardAccessDenied /> : children}
           </div>

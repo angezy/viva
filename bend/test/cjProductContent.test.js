@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   extractCjImageUrls,
+  findCjVariantBySku,
+  matchCjProductSearch,
   mergeCjVariantDetails,
   resolveCjBrandName,
   resolveCjProductName,
@@ -77,6 +79,25 @@ test("CJ variant detail enrichment keeps names matched to variant IDs", () => {
     [{ vid: "CH", variantNameEn: "Alternate label" }, { vid: "eu", nameen: "White / EU" }]
   );
   assert.deepEqual(merged.map(resolveCjVariantName), ["White / EU", "White / CH"]);
+});
+
+test("CJ catalog search finds an exact SKU across grouped results", () => {
+  const base = { id: "123", sku: "CJJF1922942" };
+  const exact = { id: "456", spu: "CJJF192294213" };
+  const data = { content: [{ productList: [base, { id: "789" }] }, { productList: [exact] }] };
+
+  assert.deepEqual(matchCjProductSearch(data, " cjjf192294213 "), { product: exact, exact: true });
+  assert.deepEqual(matchCjProductSearch(data, "CJJF192294214"), { product: base, exact: false });
+  assert.equal(matchCjProductSearch(data, "CJJF199999999"), null);
+});
+
+test("CJ variant search requires the full SKU", () => {
+  const variant = { variantSku: "CJJF192294213", vid: "123" };
+  const variants = [null, { variantSku: "CJJF1922942" }, variant];
+
+  assert.equal(findCjVariantBySku(variants, " cjjf192294213 "), variant);
+  assert.equal(findCjVariantBySku(variants, "CJJF192294214"), undefined);
+  assert.equal(findCjVariantBySku(variants, ""), undefined);
 });
 
 test("CJ product content strips HTML while retaining readable product details", () => {

@@ -31,7 +31,7 @@ export function productDetailPresentation(product, requestedSlug) {
 }
 
 export async function fetchProductDetail(slug, {
-  backendUrl = process.env.BACKEND_URL, fetcher = globalThis.fetch, timeoutMs = 5000,
+  backendUrl = process.env.BACKEND_URL, fetcher = globalThis.fetch, timeoutMs = 12000,
 } = {}) {
   const base = text(backendUrl).replace(/\/+$/, "");
   const normalizedSlug = normalizeProductDetailSlug(slug);

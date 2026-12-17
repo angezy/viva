@@ -370,6 +370,15 @@ export default function OrdersAdminPage({ title = "Orders" }) {
     setDetailError("");
   }, []);
 
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("order");
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || "")) return;
+    const frame = window.requestAnimationFrame(() => {
+      void openDetails({ Id: id });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [openDetails]);
+
   const retryDetails = useCallback(() => {
     if (selected) openDetails(selected);
   }, [openDetails, selected]);

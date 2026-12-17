@@ -7,42 +7,12 @@ const surfaceSx = {
   borderRadius: 2.5,
 };
 
-function SkeletonCard({ imageHeight = 180, compact = false, cardHeight = 360, cardWidth = 300, cardMaxWidth = 300, variant = "catalog" }) {
-  const isHome = variant === "home";
-
-  return (
-    <Card sx={{ ...surfaceSx, width: cardWidth, maxWidth: cardMaxWidth, overflow: "hidden", height: cardHeight, display: "flex", flexDirection: "column" }}>
-      <Skeleton variant="rectangular" height={imageHeight} sx={skeletonSx} />
-      <CardContent sx={{ p: isHome ? 2 : compact ? 1.75 : 2.25, flex: 1, display: "flex", flexDirection: "column" }}>
-        {isHome ? (
-          <>
-            <Skeleton variant="text" width="76%" height={22} sx={skeletonSx} />
-            <Skeleton variant="text" width="30%" height={22} sx={skeletonSx} />
-            <Skeleton variant="rounded" width={108} height={32} sx={{ ...skeletonSx, mt: "auto", borderRadius: 1.5 }} />
-          </>
-        ) : (
-          <>
-            <Skeleton variant="text" width="38%" height={18} sx={skeletonSx} />
-            <Skeleton variant="text" width="82%" height={28} sx={skeletonSx} />
-            <Skeleton variant="text" width="68%" sx={skeletonSx} />
-            <Skeleton variant="rounded" width="100%" height={38} sx={{ ...skeletonSx, mt: "auto", borderRadius: 1.5 }} />
-          </>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-export function ProductGridSkeleton({ count = 8, compact = false, cardHeight, imageHeight, columns, gridSpacing, cardWidth = 300, cardMaxWidth = 300, variant = "catalog" }) {
-  const resolvedCardHeight = cardHeight ?? (compact ? 390 : 360);
-  const resolvedImageHeight = imageHeight ?? (compact ? 210 : 180);
-  const resolvedColumns = columns ?? (compact ? 3 : 4);
-
+export function ProductGridSkeleton({ count = 8, columns = 4, gridSpacing, cardMaxWidth = 300 }) {
   return (
     <Grid container spacing={gridSpacing ?? { xs: 2, md: 3 }} aria-hidden="true" justifyContent="center">
       {Array.from({ length: count }, (_, index) => (
-        <Grid size={{ xs: 12, sm: 6, md: 12 / resolvedColumns }} key={index} sx={{ display: "flex", justifyContent: "center" }}>
-          <SkeletonCard imageHeight={resolvedImageHeight} compact={compact} cardHeight={resolvedCardHeight} cardWidth={cardWidth} cardMaxWidth={cardMaxWidth} variant={variant} />
+        <Grid size={{ xs: 12, sm: 6, md: 12 / columns }} key={index} sx={{ display: "flex", justifyContent: "center" }}>
+          <Skeleton variant="rounded" sx={{ bgcolor: "var(--color-surface-muted)", width: "100%", maxWidth: cardMaxWidth, aspectRatio: "2 / 3", borderRadius: "16px" }} />
         </Grid>
       ))}
     </Grid>
@@ -66,7 +36,7 @@ export function AccountPageSkeleton({ variant = "overview" }) {
       </Stack>
 
       {isGrid ? (
-        <ProductGridSkeleton count={6} compact />
+        <ProductGridSkeleton count={6} columns={3} />
       ) : variant === "overview" ? (
         <>
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))", md: "repeat(5, minmax(0, 1fr))" }, gap: 2, mb: 2 }} aria-hidden="true">
@@ -306,7 +276,7 @@ export function HomePageSkeleton() {
         </Card>
         <Skeleton variant="rounded" height={52} sx={{ ...skeletonSx, mb: 2, borderRadius: 2 }} />
         <Skeleton variant="text" width={150} height={32} sx={{ ...skeletonSx, mb: 2 }} />
-        <ProductGridSkeleton count={4} cardHeight={500} imageHeight={220} columns={4} gridSpacing={2} variant="home" />
+        <ProductGridSkeleton count={4} gridSpacing={2} />
       </Container>
     </Box>
   );
@@ -334,7 +304,7 @@ export function CategoryPageSkeleton() {
           </Box>
           <Skeleton variant="rounded" height={40} sx={{ ...skeletonSx, width: { xs: "100%", sm: 280 }, borderRadius: 1 }} />
         </Stack>
-        <ProductGridSkeleton count={6} cardHeight={500} imageHeight={250} columns={3} gridSpacing={3} cardWidth="100%" cardMaxWidth="none" />
+        <ProductGridSkeleton count={6} columns={3} gridSpacing={3} cardMaxWidth="none" />
       </Container>
     </Box>
   );
@@ -387,7 +357,7 @@ export function ShopPageSkeleton() {
           <Skeleton variant="text" height={34} sx={{ ...skeletonSx, width: { xs: "48%", md: 230 } }} />
           <Skeleton variant="text" sx={{ ...skeletonSx, width: { xs: "76%", md: 360 } }} />
         </Stack>
-        <ProductGridSkeleton count={8} cardHeight={500} imageHeight={220} columns={3} gridSpacing={3} />
+        <ProductGridSkeleton count={8} columns={3} gridSpacing={3} />
       </Container>
     </Box>
   );

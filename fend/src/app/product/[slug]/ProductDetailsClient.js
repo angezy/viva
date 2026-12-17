@@ -24,7 +24,6 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { Country } from "country-state-city";
 import {
   AddRounded,
   ArrowForwardRounded,
@@ -41,14 +40,16 @@ import {
   StarBorderRounded,
   StarRounded,
 } from "@mui/icons-material";
-import { addToCart, estimateCartShipping, fetchSavedProducts, removeSavedProduct, saveProduct } from "../../lib/apiClient";
+import { addToCart, estimateCartShipping, fetchSavedProductStatus, removeSavedProduct, saveProduct } from "../../lib/apiClient";
 import { readCheckoutState, updateCheckoutState } from "../../checkout/components/checkoutState";
 import { showCartAddedToast } from "../../components/CartAddedToast";
+import ProductCard from "../../components/ProductCard";
+import ProductPhoto from "../../components/ProductPhoto";
 import { hideSupplierBranding } from "../../lib/customerFacingText";
 import { toast } from "../../lib/notifications";
 import { rememberProduct } from "../../lib/recentProducts";
 import ModelColorPicker from "./ModelColorPicker";
-import ProductGallery, { ProductGallerySkeleton, ProductPhoto } from "./ProductGallery";
+import ProductGallery, { ProductGallerySkeleton } from "./ProductGallery";
 import { groupProductVariants, productVariantLabels } from "./productVariantLabels.mjs";
 
 const galleryColumnSx = {
@@ -237,7 +238,6 @@ function normalizeProduct(product = {}) {
     title,
     description: hideSupplierBranding(product.description || product.Description, "No description available."),
     category: product.category || product.Category || "",
-    brand: hideSupplierBranding(product.brand || product.Brand, "Weluxo"),
     price,
     salePrice: Number.isFinite(Number(product.salePrice ?? product.SalePrice)) ? Number(product.salePrice ?? product.SalePrice) : price,
     compareAtPrice: Number.isFinite(numericCompareAtPrice) && numericCompareAtPrice > price ? numericCompareAtPrice : null,
@@ -344,7 +344,7 @@ export function ProductDetailsLoading() {
 
 const EMPTY_RECOMMENDATIONS = [];
 
-export default function ProductDetailsClient({ initialProduct, recommendedProducts = EMPTY_RECOMMENDATIONS }) {
+export default function ProductDetailsClient({ initialProduct, recommendedProducts = EMPTY_RECOMMENDATIONS, countryOptions }) {
   const router = useRouter();
   const product = useMemo(() => normalizeProduct(initialProduct), [initialProduct]);
   const [selectedVariantId, setSelectedVariantId] = useState(() => product.variants[0]?.id || "");
@@ -359,12 +359,11 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
   const [selectedShippingName, setSelectedShippingName] = useState("");
   const [shippingLoading, setShippingLoading] = useState(false);
   const [shippingError, setShippingError] = useState("");
-  const countryOptions = useMemo(() => Country.getAllCountries().map((country) => ({ code: country.isoCode, label: country.name })).sort((a, b) => a.label.localeCompare(b.label)), []);
 
   const relatedProducts = useMemo(() => {
     if (!product.category || !Array.isArray(recommendedProducts)) return [];
     return recommendedProducts
-      .map(normalizeProduct)
+      .map((item) => ({ ...normalizeProduct(item), imageVariants: item.imageVariants }))
       .filter((item) => item.slug !== product.slug && item.category === product.category)
       .slice(0, 4);
   }, [product.category, product.slug, recommendedProducts]);
@@ -389,9 +388,9 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
   useEffect(() => {
     if (!product?.id) return undefined;
     let active = true;
-    fetchSavedProducts()
-      .then((data) => {
-        if (active) setSaved((data.items || []).some((item) => String(item.id) === String(product.id)));
+    fetchSavedProductStatus(product.id)
+      .then((saved) => {
+        if (active) setSaved(saved);
       })
       .catch((error) => {
         if (error.message !== "unauthorized") console.error("Unable to load saved product state", error);
@@ -580,6 +579,7 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
             <ProductGallery
               key={`${product.id}:${selectedVariant?.id ?? ""}`}
               images={product.images}
+              imageVariants={initialProduct.imageVariants}
               variantImage={selectedVariant?.image}
               alt={product.alt}
               badges={
@@ -620,12 +620,11 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
             }}>
             <Box component="section" aria-labelledby="product-title">
               <Stack spacing={2.5}>
-                <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
-                  <Typography sx={{ color: "var(--color-primary)", fontSize: 12, fontWeight: 900, letterSpacing: "0.16em", textTransform: "uppercase" }}>
-                    {product.brand || "Weluxo"}
+                {displayedSku && (
+                  <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 11, letterSpacing: "0.04em" }}>
+                    SKU {displayedSku}
                   </Typography>
-                  {displayedSku && <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 11, letterSpacing: "0.04em" }}>SKU {displayedSku}</Typography>}
-                </Stack>
+                )}
                 <Typography id="product-title" component="h1" sx={{ maxWidth: 650, fontSize: { xs: "1.8rem", md: "2.45rem" }, fontWeight: 950, letterSpacing: "-0.055em", lineHeight: 1 }}>
                   {product.title}
                 </Typography>
@@ -664,7 +663,7 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
                               aria-pressed={active}
                               sx={{ width: { xs: 66, sm: 76 }, minHeight: 76, p: 0.55, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", gap: 0.4, border: active ? "2px solid var(--color-primary)" : "1px solid var(--color-border)", borderRadius: 2, bgcolor: "var(--color-surface)", color: "var(--color-text-primary)", cursor: "pointer", overflow: "hidden", transition: "border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease", "&:hover": { transform: "translateY(-2px)", boxShadow: "0 5px 14px rgba(43,43,43,0.12)" } }}
                             >
-                              <ProductPhoto src={variant.image || product.images[0]} sx={{ height: 49, borderRadius: 1.2 }} />
+                              <ProductPhoto src={variant.image || product.images[0]} variants={initialProduct.imageVariants?.[variant.image || product.images[0]]} sizes="64px" sx={{ height: 49, borderRadius: 1.2 }} />
                               <Typography component="span" sx={{ width: "100%", px: 0.2, fontSize: 10, fontWeight: 800, lineHeight: 1.1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                 {variant.label}
                               </Typography>
@@ -791,7 +790,6 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
                 <Stack spacing={1.25}>
                   {[
                     ...(product.category ? [["Category", product.category]] : []),
-                    ["Brand", product.brand],
                     ...(displayedSku ? [["SKU", displayedSku]] : []),
                   ].map(([label, value]) => (
                     <Stack key={label} direction="row" justifyContent="space-between" spacing={2} sx={{ py: 1.25, borderBottom: "1px solid var(--color-border)" }}>
@@ -852,17 +850,14 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
                     sm: 6,
                     md: 3
                   }}>
-                  <Card component={Link} href={`/product/${related.slug}`} sx={{ height: "100%", display: "flex", flexDirection: "column", bgcolor: "var(--color-surface)", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 3.5, overflow: "hidden", transition: "transform 180ms ease, box-shadow 180ms ease", "&:hover": { transform: "translateY(-5px)", boxShadow: "0 20px 38px rgba(43,43,43,0.12)" } }}>
-                    <Box sx={{ position: "relative", bgcolor: "var(--color-surface-muted)" }}>
-                      <ProductPhoto src={related.images[0]} alt={related.alt} sx={{ height: 220 }} />
-                      <Box sx={{ position: "absolute", right: 12, bottom: 12, width: 34, height: 34, display: "grid", placeItems: "center", borderRadius: "50%", bgcolor: "rgba(255,255,255,0.92)", color: "var(--color-primary)" }}><ArrowForwardRounded sx={{ fontSize: 18 }} /></Box>
-                    </Box>
-                    <CardContent sx={{ flex: 1, display: "flex", flexDirection: "column", p: 2.25 }}>
-                      <Typography sx={{ color: "var(--color-text-secondary)", fontSize: 11, fontWeight: 850, letterSpacing: "0.08em", textTransform: "uppercase" }}>{related.brand}</Typography>
-                      <Typography sx={{ mt: 0.75, fontWeight: 850, lineHeight: 1.3 }}>{related.title}</Typography>
-                      <Typography sx={{ mt: "auto", pt: 2, color: "var(--color-primary)", fontSize: 17, fontWeight: 900 }}>{formatMoney(related.price, related.currency)}</Typography>
-                    </CardContent>
-                  </Card>
+                  <ProductCard
+                    href={`/product/${related.slug}`}
+                    image={related.images[0]}
+                    variants={related.imageVariants}
+                    alt={related.alt}
+                    title={related.title}
+                    price={formatMoney(related.price, related.currency)}
+                  />
                 </Grid>
               ))}
             </Grid>

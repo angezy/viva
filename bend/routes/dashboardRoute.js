@@ -15,8 +15,7 @@ const { detectVariableFont, validateUploadedFiles } = require('../utils/fileSecu
 const { revokeAllUserSessions } = require('../utils/sessionSecurity');
 const { requirePermission } = require('../utils/rbac');
 const { recordSecurityEvent } = require('../utils/securityAudit');
-const { createDashboardNotification, mapDashboardNotification } = require('../utils/dashboardNotifications');
-const { parsePushSubscription, pushEndpoint, readVapidDetails, removePushSubscription, savePushSubscription } = require('../utils/dashboardPush');
+const dashboardNotificationsRouter = require('./dashboardNotificationsRoute');
 const { readIntegrationConfig, saveIntegrationValues } = require('../utils/integrationConfig');
 const { testConnection: testHyperSkuConnection } = require('../utils/hyperSku');
 
@@ -55,7 +54,6 @@ function normalizeResult(result) {
 }
 
 const requireProfileRead = requirePermission('profile.read', 'dashboardUser');
-const requireNotificationsManage = requirePermission('notifications.manage', 'dashboardUser');
 const requireAnalyticsRead = requirePermission('analytics.read', 'dashboardUser');
 const requireOrdersRead = requirePermission('orders.read', 'dashboardUser');
 const requireUsersRead = requirePermission('users.read', 'dashboardUser');
@@ -500,160 +498,7 @@ router.get('/api/dashboard/orders', requireOrdersRead, async (req, res) => {
   }
 });
 
-// GET /api/dashboard/notifications
-function validNotificationId(id) {
-  return Number.isInteger(id) && id > 0 && id <= 2147483647;
-}
-
-router.get('/api/dashboard/notifications', requireNotificationsManage, async (req, res) => {
-  const usePage = req.query.summary === '1';
-  const before = req.query.before === undefined ? null : Number(req.query.before);
-  if (before !== null && !validNotificationId(before)) {
-    return res.status(400).json({ error: 'Invalid notification cursor' });
-  }
-  try {
-    const pool = await getPool();
-    const result = await pool.request().input('Before', sql.Int, before).query(`
-      SELECT TOP (${usePage ? 51 : 50}) NotificationId, Title, Message, CreatedAt, IsRead, DashboardPath
-      FROM dbo.Notifications
-      WHERE (IsVisible = 1 OR IsVisible IS NULL) AND (@Before IS NULL OR NotificationId < @Before)
-      ORDER BY ${usePage ? 'NotificationId DESC' : 'CreatedAt DESC, NotificationId DESC'};
-      ${usePage ? `SELECT COUNT(*) AS UnreadCount FROM dbo.Notifications
-        WHERE (IsVisible = 1 OR IsVisible IS NULL) AND (IsRead = 0 OR IsRead IS NULL);` : ''}
-    `);
-    const rows = normalizeResult(result);
-    const notifications = rows.slice(0, 50).map(mapDashboardNotification);
-    if (!usePage) return res.json(notifications);
-    res.json({
-      notifications,
-      unreadCount: result.recordsets[1][0].UnreadCount,
-      nextCursor: rows.length > 50 ? notifications.at(-1).id : null,
-    });
-  } catch (err) {
-    console.error('/api/dashboard/notifications error:', err);
-    res.status(500).json({ error: 'Unable to load notifications' });
-  }
-});
-
-// POST /api/dashboard/notifications
-// Used by dashboard actions or backend jobs to show an administrator message.
-router.post('/api/dashboard/notifications', requireNotificationsManage, async (req, res) => {
-  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
-  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-  if (!title || !message) {
-    return res.status(400).json({ error: 'title and message are required' });
-  }
-
-  try {
-    res.status(201).json(await createDashboardNotification(await getPool(), { title, message }));
-  } catch (err) {
-    console.error('/api/dashboard/notifications POST error:', err);
-    res.status(500).json({ error: 'Unable to create notification' });
-  }
-});
-
-router.patch('/api/dashboard/notifications', requireNotificationsManage, async (req, res) => {
-  const throughId = req.body?.throughId;
-  if (!validNotificationId(throughId)) return res.status(400).json({ error: 'Invalid notification id' });
-  try {
-    await (await getPool()).request().input('ThroughId', sql.Int, throughId).query(`
-      UPDATE dbo.Notifications SET IsRead = 1
-      WHERE NotificationId <= @ThroughId AND (IsVisible = 1 OR IsVisible IS NULL)
-        AND (IsRead = 0 OR IsRead IS NULL)
-    `);
-    res.json({ ok: true });
-  } catch (err) {
-    console.error('Dashboard mark all notifications read error:', err);
-    res.status(500).json({ error: 'Unable to mark notifications as read' });
-  }
-});
-
-router.get('/api/dashboard/notifications/push', requireNotificationsManage, async (req, res) => {
-  const vapid = readVapidDetails();
-  const device = req.query.device;
-  if (device !== undefined && (typeof device !== 'string' || !/^[0-9a-f]{64}$/.test(device))) {
-    return res.status(400).json({ error: 'Invalid push device' });
-  }
-  try {
-    let subscribed = false;
-    if (device) {
-      const result = await (await getPool()).request()
-        .input('UserId', sql.Int, req.dashboardUser.id)
-        .input('EndpointHash', sql.Char(64), device)
-        .input('ApplicationKey', sql.VarChar(87), vapid?.publicKey ?? null)
-        .query(`SELECT 1 AS Subscribed FROM dbo.DashboardPushSubscriptions
-          WHERE UserId = @UserId AND EndpointHash = @EndpointHash
-            AND (@ApplicationKey IS NULL OR ApplicationKey = @ApplicationKey)`);
-      subscribed = Boolean(result.recordset[0]);
-    }
-    res.json({ publicKey: vapid?.publicKey ?? null, subscribed });
-  } catch (err) {
-    console.error('Dashboard push status failed:', err.code || 'push_error');
-    res.status(500).json({ error: 'Unable to load browser push settings' });
-  }
-});
-
-router.post('/api/dashboard/notifications/push', requireNotificationsManage, async (req, res) => {
-  const vapid = readVapidDetails();
-  if (!vapid) return res.status(503).json({ error: 'Browser push is unavailable' });
-  const subscription = parsePushSubscription(req.body?.subscription);
-  if (!subscription || req.body?.applicationKey !== vapid.publicKey) {
-    return res.status(400).json({ error: 'Browser push setup changed or this browser subscription is unsupported' });
-  }
-  try {
-    await savePushSubscription(await getPool(), req.dashboardUser.id, subscription, vapid.publicKey);
-    res.status(204).end();
-  } catch (err) {
-    console.error('Dashboard push subscription failed:', err.code || 'push_error');
-    res.status(500).json({ error: 'Unable to enable browser push' });
-  }
-});
-
-router.delete('/api/dashboard/notifications/push', requireNotificationsManage, async (req, res) => {
-  const endpoint = pushEndpoint(req.body?.endpoint);
-  if (!endpoint) return res.status(400).json({ error: 'Invalid browser push subscription' });
-  try {
-    await removePushSubscription(await getPool(), req.dashboardUser.id, endpoint);
-    res.status(204).end();
-  } catch (err) {
-    console.error('Dashboard push unsubscribe failed:', err.code || 'push_error');
-    res.status(500).json({ error: 'Unable to disable browser push' });
-  }
-});
-
-// PATCH /api/dashboard/notifications/:notificationId
-// Allows the dashboard to mark a notification as read or hide it.
-router.patch('/api/dashboard/notifications/:notificationId', requireNotificationsManage, async (req, res) => {
-  const notificationId = Number(req.params.notificationId);
-  if (!validNotificationId(notificationId)) {
-    return res.status(400).json({ error: 'Invalid notification id' });
-  }
-
-  const { isRead, isVisible } = req.body || {};
-  if (typeof isRead !== 'boolean' && typeof isVisible !== 'boolean') {
-    return res.status(400).json({ error: 'Provide isRead or isVisible as a boolean' });
-  }
-
-  try {
-    const setClauses = [];
-    let request = (await getPool()).request().input('NotificationId', sql.Int, notificationId);
-    if (typeof isRead === 'boolean') {
-      setClauses.push('IsRead = @IsRead');
-      request = request.input('IsRead', sql.Bit, isRead);
-    }
-    if (typeof isVisible === 'boolean') {
-      setClauses.push('IsVisible = @IsVisible');
-      request = request.input('IsVisible', sql.Bit, isVisible);
-    }
-
-    const result = await request.query(`UPDATE dbo.Notifications SET ${setClauses.join(', ')} WHERE NotificationId = @NotificationId`);
-    if (!result.rowsAffected?.[0]) return res.status(404).json({ error: 'Notification not found' });
-    res.json({ ok: true, id: notificationId, isRead, isVisible });
-  } catch (err) {
-    console.error('/api/dashboard/notifications PATCH error:', err);
-    res.status(500).json({ error: 'Unable to update notification' });
-  }
-});
+router.use('/api/dashboard/notifications', dashboardNotificationsRouter);
 
 // Upload a public site logo or favicon for use by the storefront metadata and shell.
 router.post('/api/dashboard/settings/asset-upload', requireSettingsManage, (req, res) => {

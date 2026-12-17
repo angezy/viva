@@ -37,26 +37,44 @@ test("push presents a generic alert and refreshes the dashboard", async () => {
   await wait;
   assert.equal(worker.notifications[0].title, "Dashboard update");
   assert.equal(worker.notifications[0].tag, "dashboard-notification-7");
+  assert.equal(worker.notifications[0].data.id, 7);
+  assert.deepEqual(Object.keys(worker.notifications[0].data), ["id"]);
   assert.deepEqual(messages, ["dashboard-notification-received"]);
 });
 
-test("tapping a push opens the drawer in an existing dashboard or a new tab", async () => {
+test("tapping a push opens the exact alert in an existing dashboard or a new tab", async () => {
   const messages = [];
+  const focus = async () => { messages.push("focus"); };
   const worker = setupWorker([{
     url: "https://example.com/dashboard/orders",
-    focus: async () => { messages.push("focus"); },
-    postMessage: ({ type }) => messages.push(type),
+    navigate: async (url) => {
+      messages.push(url);
+      return { focus };
+    },
   }]);
   const closed = setupWorker();
   for (const { listeners } of [worker, closed]) {
     let wait;
     listeners.notificationclick({
-      notification: { close: () => {} },
+      notification: { close: () => {}, data: { id: 7 } },
       waitUntil: (promise) => { wait = promise; },
     });
     await wait;
   }
-  assert.deepEqual(messages, ["focus", "dashboard-notification-open"]);
+  assert.deepEqual(messages, ["/dashboard/notifications?notification=7", "focus"]);
   assert.deepEqual(worker.opened, []);
-  assert.deepEqual(closed.opened, ["/dashboard/Overview#notifications"]);
+  assert.deepEqual(closed.opened, ["/dashboard/notifications?notification=7"]);
+});
+
+test("legacy push alerts and malformed IDs open the notification center", async () => {
+  const { listeners, opened } = setupWorker();
+  for (const data of [undefined, { id: "https://example.net" }]) {
+    let wait;
+    listeners.notificationclick({
+      notification: { close: () => {}, data },
+      waitUntil: (promise) => { wait = promise; },
+    });
+    await wait;
+  }
+  assert.deepEqual(opened, ["/dashboard/notifications", "/dashboard/notifications"]);
 });

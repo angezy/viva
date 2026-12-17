@@ -1,5 +1,5 @@
 import { Box, Button, Stack, Tooltip, Typography } from "@mui/material";
-import { ProductPhoto } from "./ProductGallery";
+import ProductPhoto from "../../components/ProductPhoto";
 import { variantForModel } from "./productVariantLabels.mjs";
 
 function optionSx(active) {

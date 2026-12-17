@@ -56,22 +56,31 @@ function endpointHash(endpoint) {
   return createHash("sha256").update(endpoint).digest("hex");
 }
 
-async function savePushSubscription(pool, userId, subscription, applicationKey) {
-  await pool.request()
+async function savePushSubscription(pool, user, subscription, applicationKey, label) {
+  const { recordset } = await pool.request()
     .input("EndpointHash", sql.Char(64), endpointHash(subscription.endpoint))
     .input("Endpoint", sql.NVarChar(2048), subscription.endpoint)
-    .input("UserId", sql.Int, userId)
+    .input("UserId", sql.Int, user.id)
+    .input("SessionJti", sql.UniqueIdentifier, user.jti)
     .input("P256dh", sql.VarChar(87), subscription.keys.p256dh)
     .input("AuthSecret", sql.VarChar(22), subscription.keys.auth)
     .input("ApplicationKey", sql.VarChar(87), applicationKey)
+    .input("Label", sql.NVarChar(100), label)
     .query(`
       MERGE dbo.DashboardPushSubscriptions WITH (HOLDLOCK) AS target
       USING (SELECT @EndpointHash AS EndpointHash) AS source ON target.EndpointHash = source.EndpointHash
-      WHEN MATCHED THEN UPDATE SET UserId = @UserId, P256dh = @P256dh,
-        AuthSecret = @AuthSecret, ApplicationKey = @ApplicationKey
-      WHEN NOT MATCHED THEN INSERT (EndpointHash, Endpoint, UserId, P256dh, AuthSecret, ApplicationKey)
-        VALUES (@EndpointHash, @Endpoint, @UserId, @P256dh, @AuthSecret, @ApplicationKey);
+      WHEN MATCHED AND (target.UserId = @UserId OR target.AuthSecret COLLATE Latin1_General_100_BIN2 = @AuthSecret)
+        AND (target.SessionJti IS NULL OR target.SessionJti <> @SessionJti OR target.UserId <> @UserId
+          OR target.P256dh COLLATE Latin1_General_100_BIN2 <> @P256dh
+          OR target.AuthSecret COLLATE Latin1_General_100_BIN2 <> @AuthSecret OR target.ApplicationKey <> @ApplicationKey)
+        THEN UPDATE SET UserId = @UserId, SessionJti = @SessionJti, P256dh = @P256dh,
+          AuthSecret = @AuthSecret, ApplicationKey = @ApplicationKey, DeviceLabel = @Label, UpdatedAt = SYSUTCDATETIME()
+      WHEN NOT MATCHED THEN INSERT (EndpointHash, Endpoint, UserId, SessionJti, P256dh, AuthSecret, ApplicationKey, DeviceLabel)
+        VALUES (@EndpointHash, @Endpoint, @UserId, @SessionJti, @P256dh, @AuthSecret, @ApplicationKey, @Label);
+      SELECT 1 AS Bound FROM dbo.DashboardPushSubscriptions
+      WHERE EndpointHash = @EndpointHash AND UserId = @UserId AND SessionJti = @SessionJti;
     `);
+  return Boolean(recordset[0]);
 }
 
 async function removePushSubscription(pool, userId, endpoint) {
@@ -81,38 +90,13 @@ async function removePushSubscription(pool, userId, endpoint) {
     .query("DELETE FROM dbo.DashboardPushSubscriptions WHERE UserId = @UserId AND EndpointHash = @EndpointHash");
 }
 
-async function sendDashboardPush(pool, id) {
-  const vapidDetails = readVapidDetails();
-  if (!vapidDetails) return;
-  const { recordset } = await pool.request()
-    .input("ApplicationKey", sql.VarChar(87), vapidDetails.publicKey)
-    .query(`
-      SELECT s.EndpointHash, s.Endpoint, s.P256dh, s.AuthSecret, s.[Version]
-      FROM dbo.DashboardPushSubscriptions s
-      JOIN dbo.User_tbl u ON u.UserID = s.UserId
-      WHERE LOWER(LTRIM(RTRIM(u.Role))) = N'owner' AND s.ApplicationKey = @ApplicationKey
-    `);
-  await Promise.all(recordset.map(async (row) => {
-    const subscription = parsePushSubscription({
-      endpoint: row.Endpoint,
-      keys: { p256dh: row.P256dh, auth: row.AuthSecret },
-    });
-    if (!subscription) return;
-    try {
-      await webPush.sendNotification(subscription, JSON.stringify({ id }), {
-        vapidDetails, TTL: 3600, timeout: 5000,
-      });
-    } catch (error) {
-      if (error.statusCode === 404 || error.statusCode === 410) {
-        await pool.request()
-          .input("EndpointHash", sql.Char(64), row.EndpointHash)
-          .input("Version", sql.Binary(8), row.Version)
-          .query("DELETE FROM dbo.DashboardPushSubscriptions WHERE EndpointHash = @EndpointHash AND [Version] = @Version");
-      } else {
-        console.warn("Dashboard push delivery failed:", error.statusCode || error.code || "push_error");
-      }
-    }
-  }));
+function sendDashboardPush(subscription, event, vapidDetails) {
+  const payload = event.isTest ? { test: true } : { id: event.id, critical: event.priority === 0 };
+  const topic = event.isTest ? "dashboard-test" : `dashboard-${event.id}`;
+  return webPush.sendNotification(subscription, JSON.stringify(payload), {
+    vapidDetails, topic, urgency: event.priority === 0 && !event.isTest ? "high" : "normal",
+    TTL: event.isTest ? 120 : 3600, timeout: 5000,
+  });
 }
 
 module.exports = {

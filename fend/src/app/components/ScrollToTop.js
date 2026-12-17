@@ -11,12 +11,6 @@ export default function ScrollToTop() {
 
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 
-    // Browser history restoration can run after the first scroll reset.
-    // Repeat after the route and restored document have had a chance to paint.
-    window.requestAnimationFrame(() => window.scrollTo(0, 0));
-    window.setTimeout(() => window.scrollTo(0, 0), 80);
-    window.setTimeout(() => window.scrollTo(0, 0), 250);
-    window.setTimeout(() => window.scrollTo(0, 0), 500);
   }, []);
 
   useLayoutEffect(() => {

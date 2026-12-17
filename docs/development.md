@@ -31,11 +31,11 @@ Express includes a DB-aware `GET /api/health` in [homeroute](../bend/routes/home
 
 ## Dashboard browser push
 
-Apply [migration 023](../database/migrations/023_dashboard_notifications.sql) through the normal database release process, then install the locked backend dependencies and deploy both apps. The notification drawer works with the database migration alone.
+Apply migrations 025 through 027 after the existing baseline, install the locked backend dependencies, and release both apps together. The notification worker handles SQL-backed push delivery and business rules. [Notification deployment and rollback](notification-system.md#deployment-and-rollback).
 
 To enable browser push, generate one stable VAPID key pair with `npm exec --prefix bend -- web-push generate-vapid-keys`. Set `DASHBOARD_PUSH_PUBLIC_KEY`, `DASHBOARD_PUSH_PRIVATE_KEY`, and `DASHBOARD_PUSH_SUBJECT` in the backend environment using the [backend example](../bend/.env.example). Use a real `mailto:` contact or public HTTPS URL for the subject and keep the private key on the server. Serve the dashboard over HTTPS in production and allow outbound HTTPS to the browser push services listed in [dashboardPush](../bend/utils/dashboardPush.js). Changing the key pair requires owners to enable push again on their browsers. [Web Push library](https://github.com/web-push-libs/web-push), [MDN PushManager](https://developer.mozilla.org/en-US/docs/Web/API/PushManager/subscribe).
 
-Owners enable or disable push in the bell drawer for each browser. An enabled browser can receive generic alerts with the dashboard tab closed. Push delivery is best effort. Details remain in the authenticated drawer, and read and dismiss actions apply to the shared owner feed.
+Authorized staff enable push per browser under Notification settings at `/dashboard/notifications`. Closed dashboard tabs can receive generic alerts while the bound staff session remains valid. Clicking an alert opens its authenticated inbox entry. The delivery queue records provider acceptance and failures, and personal inbox actions apply to each staff account. [Notification system](notification-system.md).
 
 ## Verification
 

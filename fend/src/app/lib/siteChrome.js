@@ -108,8 +108,14 @@ export const DEFAULT_SITE_CHROME = {
   },
 };
 
-export async function fetchSiteChrome() {
-  const response = await fetch("/api/site-chrome", { cache: "no-store" });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
+let pendingChrome;
+
+export function fetchSiteChrome() {
+  pendingChrome ??= fetch("/api/site-chrome", { cache: "no-store" })
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    })
+    .finally(() => { pendingChrome = undefined; });
+  return pendingChrome;
 }

@@ -12,7 +12,7 @@ import HowItWorksSection from "@/app/components/HowItWorksSection";
 import FaqPageSection from "@/app/components/FaqPageSection";
 import HelpCenterSection from "@/app/components/HelpCenterSection";
 import LegalPageSection from "@/app/components/LegalPageSection";
-import ShopPage from "@/app/shop/page";
+import ShopPage from "@/app/shop/ShopView";
 import { Box, Dialog, DialogActions, DialogContent, DialogTitle } from "@mui/material";
 import HeaderEditor from "./HeaderEditor";
 import styles from "./pageEditor.module.css";

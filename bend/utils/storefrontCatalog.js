@@ -2,6 +2,27 @@ const { legacyProductSlug } = require("./storefrontProduct");
 
 const MAX_PRODUCT_ID = 2147483647;
 
+function cacheCatalogMetadata(load, ttl = 30_000) {
+  const values = new WeakMap();
+  return (pool) => {
+    const current = values.get(pool);
+    if (current && current.expiresAt > Date.now()) return current.value;
+    const entry = { expiresAt: Infinity };
+    entry.value = load(pool).then(
+      (value) => {
+        entry.expiresAt = Date.now() + ttl;
+        return value;
+      },
+      (error) => {
+        values.delete(pool);
+        throw error;
+      },
+    );
+    values.set(pool, entry);
+    return entry.value;
+  };
+}
+
 function readInteger(value, max) {
   if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) return null;
   const number = Number(value);
@@ -39,7 +60,7 @@ function storefrontCard(row, pricing) {
   };
 }
 
-function createStorefrontCatalogHandler(loadRows, loadPricing, reportError = console.error) {
+function createStorefrontCatalogHandler(loadRows, loadPricing, reportError = console.error, loadImage) {
   return async (req, res) => {
     const filters = parseCatalogFilters(req.query);
     if (!filters) return res.status(400).json({ error: "Invalid catalog filters." });
@@ -48,10 +69,16 @@ function createStorefrontCatalogHandler(loadRows, loadPricing, reportError = con
       const rows = await loadRows(filters);
       const page = rows.slice(0, filters.limit);
       if (filters.previous) page.reverse();
-      const pricing = await loadPricing(page);
+      const [pricing, images] = await Promise.all([
+        loadPricing(page),
+        loadImage ? Promise.all(page.map((row) => loadImage(row.Cover?.trim() || row.Img?.trim()))) : [],
+      ]);
       const hasMore = rows.length > filters.limit;
       return res.json({
-        products: page.map((row) => storefrontCard(row, pricing.get(row.PID))),
+        products: page.map((row, index) => {
+          const card = storefrontCard(row, pricing.get(row.PID));
+          return images[index] ? { ...card, imageVariants: images[index] } : card;
+        }),
         previousCursor: (filters.previous ? hasMore : filters.cursor != null) ? page[0]?.PID ?? null : null,
         nextCursor: (filters.previous ? filters.cursor != null : hasMore) ? page.at(-1)?.PID ?? null : null,
       });
@@ -62,8 +89,8 @@ function createStorefrontCatalogHandler(loadRows, loadPricing, reportError = con
   };
 }
 
-async function readStorefrontCatalogRows(pool, sql, filters, imageTable) {
-  const schema = (await pool.request().query(`
+const loadCatalogColumns = cacheCatalogMetadata(async (pool) => (
+  await pool.request().query(`
     SELECT COL_LENGTH(N'dbo.Products_tbl', N'SalePrice') AS [SalePrice],
            COL_LENGTH(N'dbo.Products_tbl', N'SellingPrice') AS [SellingPrice],
            COL_LENGTH(N'dbo.Products_tbl', N'Currency') AS [Currency],
@@ -71,7 +98,11 @@ async function readStorefrontCatalogRows(pool, sql, filters, imageTable) {
            COL_LENGTH(N'dbo.Products_tbl', N'Trending') AS [Trending],
            COL_LENGTH(N'Commerce.Products', N'IsTrending') AS [CanonicalTrending],
            OBJECT_ID(N'Commerce.LegacyProductInventoryMappings', N'U') AS [Mappings];
-  `)).recordset[0];
+  `)
+).recordset[0]);
+
+async function readStorefrontCatalogRows(pool, sql, filters, imageTable) {
+  const schema = await loadCatalogColumns(pool);
   const asc = (filters.sort === "oldest") !== filters.previous;
   const order = asc ? "ASC" : "DESC";
   const request = pool.request().input("Take", sql.Int, filters.limit + 1);
@@ -125,4 +156,4 @@ async function readStorefrontCatalogRows(pool, sql, filters, imageTable) {
   return result.recordset;
 }
 
-module.exports = { createStorefrontCatalogHandler, readStorefrontCatalogRows };
+module.exports = { cacheCatalogMetadata, createStorefrontCatalogHandler, readStorefrontCatalogRows };

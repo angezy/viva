@@ -8,22 +8,25 @@ test("matches legacy URL slug conversion and keeps ascending collision precedenc
   assert.equal(await findLegacyProductId("cafe", async () => rows), 2);
 });
 
-test("batches skinny candidates, including the previous lookahead", async () => {
+test("finds products beyond the former first batch in one candidate read", async () => {
   const rows = Array.from({ length: 270 }, (_, i) => ({ PID: i + 1, Name: i === 256 ? "Target" : "Other" }));
   const reads = [];
-  const found = await findLegacyProductId("target", async (after, size) => {
-    reads.push([after, size]);
-    return rows.filter((r) => after === null || r.PID > after).slice(0, size);
+  const found = await findLegacyProductId("target", async (limit) => {
+    reads.push(limit);
+    return rows.slice(0, limit);
   });
   assert.equal(found, 257);
-  assert.deepEqual(reads, [[null, 257], [256, 257]]);
+  assert.deepEqual(reads, [4097]);
 });
 
 test("a fully searched catalog returns null, but hitting a scan limit never means missing", async () => {
   assert.equal(await findLegacyProductId("missing", async () => [{ PID: 1, Name: "Other" }]), null);
-  await assert.rejects(findLegacyProductId("missing", async (after, size) =>
-    Array.from({ length: size }, (_, i) => ({ PID: (after || 0) + i + 1, Name: "Other" }))
-  ), { code: "CATALOG_SLUG_SCAN_LIMIT" });
+  const readCandidates = async (limit) => Array.from({ length: limit }, (_, index) => ({
+    PID: index + 1,
+    Name: index === 4095 ? "Last Candidate" : index === 4096 ? "Lookahead" : "Other",
+  }));
+  assert.equal(await findLegacyProductId("last-candidate", readCandidates), 4096);
+  await assert.rejects(findLegacyProductId("lookahead", readCandidates), { code: "CATALOG_SLUG_SCAN_LIMIT" });
 });
 
 async function invoke(loadProduct, slug = "target") {

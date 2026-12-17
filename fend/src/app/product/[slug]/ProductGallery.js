@@ -4,9 +4,9 @@ import {
   ChevronLeftRounded,
   ChevronRightRounded,
   CloseRounded,
-  PhotoOutlined,
   ZoomInRounded,
 } from "@mui/icons-material";
+import ProductPhoto from "../../components/ProductPhoto";
 
 const frameSx = {
   aspectRatio: "1",
@@ -46,43 +46,6 @@ const controlSx = {
   "&.Mui-focusVisible": { outline: "2px solid var(--color-primary)", outlineOffset: -2 },
 };
 
-export function ProductPhoto({ src, alt = "", eager = false, onError, sx }) {
-  const [failedSrc, setFailedSrc] = useState("");
-
-  if (!src || src === failedSrc) {
-    return (
-      <Stack
-        alignItems="center"
-        justifyContent="center"
-        spacing={0.75}
-        role={alt ? "img" : undefined}
-        aria-label={alt ? `${alt} (image unavailable)` : undefined}
-        aria-hidden={alt ? undefined : true}
-        sx={[{ width: "100%", height: "100%", bgcolor: "var(--color-surface-muted)", color: "var(--color-text-secondary)" }, sx]}
-      >
-        <PhotoOutlined fontSize={alt ? "large" : "small"} />
-        {alt && <Typography variant="body2">Image unavailable</Typography>}
-      </Stack>
-    );
-  }
-
-  return (
-    <Box
-      component="img"
-      src={src}
-      alt={alt}
-      loading={eager ? "eager" : "lazy"}
-      fetchPriority={eager ? "high" : undefined}
-      decoding="async"
-      onError={() => {
-        setFailedSrc(src);
-        onError?.(src);
-      }}
-      sx={[{ display: "block", width: "100%", height: "100%", objectFit: "contain" }, sx]}
-    />
-  );
-}
-
 function ImageNavigation({ index, count, onMove }) {
   if (count < 2) return null;
 
@@ -116,7 +79,7 @@ export function ProductGallerySkeleton({ color }) {
   );
 }
 
-export default function ProductGallery({ images, variantImage, alt, badges, actions }) {
+export default function ProductGallery({ images, variantImage, imageVariants, alt, badges, actions }) {
   const galleryImages = [...new Set([variantImage, ...images].filter(Boolean))];
   const count = galleryImages.length;
   const [index, setIndex] = useState(0);
@@ -169,7 +132,8 @@ export default function ProductGallery({ images, variantImage, alt, badges, acti
           {actions}
         </Stack>
         <Box sx={{ overflow: "hidden", mx: { xs: 1, sm: 1.5 }, p: 0.5, borderRadius: "12px", bgcolor: "var(--color-surface-muted)" }}>
-          <ProductPhoto key={currentImage} src={displayedImage} alt={alt} eager onError={markImageFailed} />
+          <ProductPhoto key={currentImage} src={displayedImage} alt={alt} eager onError={markImageFailed}
+            variants={imageVariants?.[currentImage]} sizes="(min-width: 1200px) 680px, (min-width: 900px) 58vw, 100vw" />
         </Box>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ minHeight: 52, px: { xs: 1, sm: 1.5 } }}>
           <Box><ImageNavigation index={index} count={count} onMove={moveImage} /></Box>
@@ -214,7 +178,7 @@ export default function ProductGallery({ images, variantImage, alt, badges, acti
                   "&:focus-visible": { outline: "2px solid var(--color-primary)", outlineOffset: -5 },
                 }}
               >
-                <ProductPhoto src={failedImages.has(image) ? undefined : image} />
+                <ProductPhoto src={failedImages.has(image) ? undefined : image} variants={imageVariants?.[image]} sizes="72px" />
               </Box>
             ))}
           </Box>
@@ -238,7 +202,8 @@ export default function ProductGallery({ images, variantImage, alt, badges, acti
           </IconButton>
         </DialogTitle>
         <Box sx={{ height: "min(70dvh, 760px)", flexShrink: 0, mx: { xs: 1, sm: 2 }, p: 0.5, overflow: "hidden", borderRadius: "12px", bgcolor: "var(--color-surface-muted)" }}>
-          <ProductPhoto key={currentImage} src={displayedImage} alt={alt} eager onError={markImageFailed} />
+          <ProductPhoto key={currentImage} src={displayedImage} alt={alt} eager onError={markImageFailed}
+            variants={imageVariants?.[currentImage]} sizes="96vw" />
         </Box>
         {count > 1 && (
           <Stack alignItems="center" sx={{ py: 0.5 }}>

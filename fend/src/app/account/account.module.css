@@ -833,18 +833,7 @@
 .pill { padding: 5px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; }
 .savedCount { align-self: center; color: var(--color-text-secondary); font-size: 13px; font-weight: 700; }
 .savedNotice, .savedError { margin-bottom: 0; }
-.savedGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
-.savedCard { overflow: hidden; border: 1px solid var(--color-border); border-radius: 12px; background: #fff; }
-.savedImageLink { display: block; background: var(--color-surface-muted); }
-.savedImage { display: block; width: 100%; height: 210px; object-fit: cover; }
-.savedCardBody { display: flex; flex-direction: column; gap: 7px; padding: 14px; }
-.savedMeta { color: var(--color-text-secondary); font-size: 11px; font-weight: 700; }
-.savedTitle { min-height: 42px; color: var(--color-text-primary); font-size: 15px; font-weight: 800; line-height: 1.3; }
-.savedTitle:hover { color: var(--color-primary); }
-.savedPrice { color: var(--color-primary-dark); font-size: 17px; font-weight: 850; }
-.savedActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 7px; }
-.savedActions .primaryBtn, .savedActions .ghostBtn { flex: 1 1 100px; text-align: center; }
-.savedActions button:disabled { cursor: not-allowed; opacity: 0.55; }
+.savedGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 16px; }
 .savedEmpty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 44px 20px; text-align: center; }
 .savedEmpty p { max-width: 420px; color: var(--color-text-secondary); font-size: 14px; line-height: 1.5; }
 .savedEmptyIcon { color: var(--color-primary); font-size: 44px; line-height: 1; }

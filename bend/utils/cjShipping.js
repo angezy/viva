@@ -22,7 +22,7 @@ function responseList(payload) {
   return [];
 }
 
-function extractCjShippingIdentifiers(rawValue, lookupValue = "") {
+function extractCjShippingIdentifiers(rawValue, lookupValue = "", { requireExactVariant = false } = {}) {
   let raw = rawValue;
   if (typeof rawValue === "string") {
     try { raw = JSON.parse(rawValue); } catch (_error) { raw = null; }
@@ -42,7 +42,7 @@ function extractCjShippingIdentifiers(rawValue, lookupValue = "") {
     const vid = text(value.vid || value.variantId, 120);
     if (vid) variants.push({
       vid,
-      variantSku: text(value.variantSku || value.sku, 120),
+      variantSku: text(value.variantSku || value.variantSKU || value.sku, 120),
       productSku,
     });
     Object.values(value).forEach(visit);
@@ -53,8 +53,29 @@ function extractCjShippingIdentifiers(rawValue, lookupValue = "") {
   const singleVariant = variants.length === 1 ? variants[0] : null;
   return {
     productSku: exactVariant?.productSku || productSkus[0] || "",
-    vid: exactVariant?.vid || singleVariant?.vid || "",
+    vid: exactVariant?.vid || (!requireExactVariant ? singleVariant?.vid : "") || "",
   };
+}
+
+async function resolveCjFreightVariant(item, mapping, options) {
+  const lookup = text(mapping?.ImportPid, 120)
+    || text(mapping?.LegacyPid, 120)
+    || /^cj:([a-z0-9_-]{1,120})$/i.exec(String(mapping?.Alt || "").trim())?.[1];
+  if (!lookup) {
+    throw new CjTrackingError(`${item.title || "A cart item"} is not linked to a shipping catalog variant`, {
+      code: "CJ_VARIANT_MAPPING_MISSING",
+    });
+  }
+
+  const storedSku = text(item.sku, 120);
+  const defaultSkus = [String(item.productId), `legacy-${item.productId}`, `cj-${lookup.toLowerCase()}`];
+  const storefrontSku = defaultSkus.includes(storedSku.toLowerCase()) ? "" : storedSku;
+  const variantSku = item.variantId ? storefrontSku : "";
+  const identifiers = extractCjShippingIdentifiers(mapping.RawJson, variantSku || lookup, {
+    requireExactVariant: Boolean(variantSku),
+  });
+  if (identifiers.vid) return { vid: identifiers.vid };
+  return resolveCjVariantId({ lookup, storefrontSku, productSku: identifiers.productSku, variantSku }, options);
 }
 
 function normalizeFreightOptions(payload) {
@@ -103,7 +124,7 @@ function chooseVariant(records, lookup, storefrontSku) {
 }
 
 async function queryVariants(query, options) {
-  const payload = await requestCj("product/variant/query", { query, ...options });
+  const payload = await requestCj("product/variant/query", { query, ...options, retryTransient: true });
   return responseList(payload);
 }
 
@@ -141,19 +162,31 @@ async function findProductSkuCandidates(lookup, options) {
   const payload = await requestCj("product/listV2", {
     query: { page: 1, size: 20, keyWord: text(lookup, 120) },
     ...options,
+    retryTransient: true,
   });
   return productSkusFromSearch(payload);
 }
 
-async function resolveCjVariantId({ lookup, storefrontSku, productSku }, options = {}) {
+async function resolveCjVariantId({ lookup, storefrontSku, productSku, variantSku }, options = {}) {
   const normalizedLookup = text(lookup, 120);
   const normalizedSku = text(storefrontSku, 120);
   const normalizedProductSku = text(productSku, 120);
+  const selectedSku = text(variantSku, 120);
   if (!normalizedLookup) throw new CjTrackingError("This product is not linked to a CJ catalog item");
 
-  const cacheKey = `${normalizedLookup.toLowerCase()}|${normalizedSku.toLowerCase()}|${normalizedProductSku.toLowerCase()}`;
+  const cacheKey = [normalizedLookup, normalizedSku, normalizedProductSku, selectedSku].map((value) => value.toLowerCase()).join("|");
   const cached = variantCache.get(cacheKey);
   if (cached?.expiresAt > Date.now()) return cached.value;
+
+  if (selectedSku) {
+    const records = await queryVariantsIfAvailable({ variantSku: selectedSku }, options);
+    const exact = records.find((record) => text(record.variantSku || record.variantSKU || record.sku, 120).toLowerCase() === selectedSku.toLowerCase());
+    const vid = text(exact?.vid || exact?.variantId, 120);
+    if (!vid) throw new CjTrackingError(`No CJ variant was found for ${selectedSku}`, { code: "CJ_VARIANT_MAPPING_MISSING" });
+    const value = { vid, variantSku: selectedSku };
+    variantCache.set(cacheKey, { value, expiresAt: Date.now() + VARIANT_CACHE_TTL_MS });
+    return value;
+  }
 
   const primaryProductSku = normalizedProductSku || normalizedSku || normalizedLookup;
   const primaryQuery = looksLikeProductId(normalizedLookup)
@@ -207,9 +240,15 @@ async function calculateCjFreight({ startCountryCode, endCountryCode, zip, produ
       })),
     },
     ...options,
+    retryTransient: true,
   });
   const freightOptions = normalizeFreightOptions(payload);
-  if (!freightOptions.length) throw new CjTrackingError("CJ returned no shipping services for this cart and destination");
+  if (!freightOptions.length) {
+    throw new CjTrackingError("CJ returned no shipping services for this cart and destination", {
+      code: "CJ_NO_SHIPPING_SERVICES",
+      path: "logistic/freightCalculate",
+    });
+  }
   return freightOptions;
 }
 
@@ -222,5 +261,6 @@ module.exports = {
   extractCjShippingIdentifiers,
   normalizeFreightOptions,
   resetCjShippingCache,
+  resolveCjFreightVariant,
   resolveCjVariantId,
 };

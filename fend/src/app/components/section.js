@@ -16,140 +16,21 @@ import {
 } from "@mui/material";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import EditIcon from "@mui/icons-material/Edit";
-import Link from "next/link";
+import HomeProductGrid from "./HomeProductGrid";
+import ResponsiveImage from "./ResponsiveImage";
+import bundledHome from "../../../data/home.json";
+import homeHeroAsset from "../lib/homeHeroAsset.json";
 import ResumeShoppingSection from "./ResumeShoppingSection";
 import CustomerReviewsSection from "./CustomerReviewsSection";
 import { ProductGridSkeleton } from "./LoadingSkeletons";
-import { showCartAddedToast } from "./CartAddedToast";
-import { addToCart } from "../lib/apiClient";
-import { toast } from "../lib/notifications";
-import { catalogQuery, fetchCatalog, formatCatalogPrice } from "../lib/shopCatalog.mjs";
+import { catalogQuery, fetchCatalog } from "../lib/shopCatalog.mjs";
 
-const API_BASE_URL = "";
+const FALLBACK = bundledHome;
 
-// Normalize various image shapes to a usable URL (supports DB /uploads paths)
-function resolveImage(value) {
-  if (!value) return "";
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return "";
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
-    if (trimmed.startsWith("/uploads/")) return `${API_BASE_URL}${trimmed}`;
-    return trimmed;
-  }
-  if (typeof value === "object") {
-    const candidate = value.url || value.uri || value.src || value.image || value.imageUrl || value.img || value.Img || value.path;
-    return resolveImage(candidate);
-  }
-  return "";
-}
-
-function slugify(value) {
-  return String(value || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function productHref(product, title) {
-  const explicitSlug = product.slug || product.Slug || product.handle || product.Handle;
-  const normalizedSlug = String(explicitSlug || "")
-    .replace(/^\/product\//, "")
-    .replace(/^\//, "")
-    .replace(/\/$/, "");
-  return `/product/${encodeURIComponent(slugify(normalizedSlug || title))}`;
-}
-
-const FALLBACK = {
-  heroCards: [
-    {
-      title: "Nova One Smart Bottle",
-      subtitle: "Keeps water cold for 24 hours, tracks your intake automatically.",
-      image:
-        "https://images.unsplash.com/photo-1526402462921-3c62b6d1f1ab?auto=format&fit=crop&w=1200&q=80",
-    },
-    {
-      title: "Launch Bundle - Save 20%",
-      subtitle: "One bottle, two filters, and a travel sleeve in the box.",
-      highlights: [
-        "Keeps cold 24 hours, hot 12 hours",
-        "Leak-proof lid with one-handed sip",
-        "Hydration reminders in the companion app",
-      ],
-      cta: "Preorder now",
-    },
-  ],
-  trainingBlock: {
-    image:
-      "https://images.unsplash.com/photo-1502741338009-cac2772e18bc?auto=format&fit=crop&w=900&q=80",
-    title: "Engineered for daily carry.",
-    copy:
-      "Double-wall stainless steel, leak-proof lid, and smart tracking so you never miss a sip.",
-    cta: "See specs",
-  },
-  bannerText: "Free shipping - 30 day returns - 2 year warranty",
-  productsSection: {
-    announcement: "New drops land every Monday \u00b7 Build your stack and save more on bundles",
-    title: "Products",
-  },
-  products: [],
-  actionShots: [
-    {
-      src: "https://images.unsplash.com/photo-1524592094714-0f0654e20314?auto=format&fit=crop&w=600&q=80",
-      alt: "Nova bottle with water filter",
-    },
-    {
-      src: "https://images.unsplash.com/photo-1497534446932-c925b458314e?auto=format&fit=crop&w=600&q=80",
-      alt: "Bottle on a desk next to laptop",
-    },
-    {
-      src: "https://images.unsplash.com/photo-1514996937319-344454492b37?auto=format&fit=crop&w=600&q=80",
-      alt: "Closeup of stainless steel bottle",
-    },
-    {
-      src: "https://images.unsplash.com/photo-1489515217757-5fd1be406fef?auto=format&fit=crop&w=600&q=80",
-      alt: "Traveler packing bottle in bag",
-    },
-  ],
-  welcome: {
-    headline: "Meet Nova One",
-    title: "The smarter way to hydrate.",
-    copy: "Tracks intake, keeps drinks cold or hot, and syncs with your phone so you always know when to sip.",
-    cta: "Preorder today",
-    image:
-      "https://images.unsplash.com/photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=800&q=80",
-  },
-  reviews: {
-    headline: "Early adopters love Nova One",
-    ratingText: "Average rating 4.9 / 5.0",
-  },
-  features: [
-    { title: "Temp control", copy: "Keeps drinks cold 24 hours or hot for 12." },
-    { title: "Smart reminders", copy: "Paired app nudges you when it's time to sip." },
-    { title: "Leak-proof", copy: "One-handed lid with a lock for your bag." },
-    { title: "2-year warranty", copy: "Free returns within 30 days and dedicated support." },
-  ],
-  menus: {
-    main: ["Home", "Specs", "FAQ", "Support"],
-    footerTitle: "Stay hydrated with Nova",
-  },
-};
-
-export default function HeroSection({ initialContent = null, onEdit = {} }) {
-  const [content, setContent] = useState(initialContent);
+export default function HeroSection({ initialContent = null, onEdit = {}, catalog, resumeShopping }) {
+  const [content, setContent] = useState(null);
   const [productsFromDb, setProductsFromDb] = useState(null);
   const [productsLoading, setProductsLoading] = useState(true);
-  const [addingProductId, setAddingProductId] = useState(null);
-
-  // Keep local state in sync with provided content (dashboard view)
-  useEffect(() => {
-    if (initialContent) {
-      queueMicrotask(() => setContent(initialContent));
-    }
-  }, [initialContent]);
 
   // Fetch when no content provided (public site)
   useEffect(() => {
@@ -170,6 +51,7 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
 
   // The homepage displays one set of catalog cards.
   useEffect(() => {
+    if (catalog) return;
     const controller = new AbortController();
     fetchCatalog(catalogQuery({ limit: 8 }), controller.signal)
       .then(({ products }) => {
@@ -180,9 +62,9 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
         if (!controller.signal.aborted) setProductsLoading(false);
       });
     return () => controller.abort();
-  }, []);
+  }, [catalog]);
 
-  const data = content || FALLBACK;
+  const data = initialContent || content || FALLBACK;
   const heroCards = Array.isArray(data.heroCards) && data.heroCards.length ? data.heroCards : FALLBACK.heroCards;
   const trainingBlock = data.trainingBlock || FALLBACK.trainingBlock;
   const productsSource = Array.isArray(productsFromDb) && productsFromDb.length ? productsFromDb : data.products;
@@ -200,8 +82,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
   const features = Array.isArray(data.features) && data.features.length ? data.features : FALLBACK.features;
   const welcome = data.welcome || FALLBACK.welcome;
   const productsSection = { ...FALLBACK.productsSection, ...(data.productsSection || {}) };
-  const menus = data.menus || FALLBACK.menus;
   const firstCard = heroCards[0] || FALLBACK.heroCards[0];
+  const heroVariants = Object.values(homeHeroAsset).find((asset) => asset.path === firstCard.image);
   const secondCard = heroCards[1] || FALLBACK.heroCards[1];
   const highlights = Array.isArray(secondCard?.highlights) ? secondCard.highlights : [];
 
@@ -224,20 +106,6 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
       </IconButton>
     ) : null;
 
-  async function handleAddToCart(item, title, image) {
-    const productId = item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title;
-    setAddingProductId(String(productId));
-    try {
-      await addToCart({ productId, quantity: 1 });
-      showCartAddedToast({ title, image });
-    } catch (error) {
-      toast.error(error.message === "unauthorized" ? "Cart session expired" : "Could not add item", {
-        description: error.message === "unauthorized" ? "Please try adding the item again." : error.message || "Please try again.",
-      });
-    } finally {
-      setAddingProductId(null);
-    }
-  }
   return (
     <Box
       sx={{
@@ -299,12 +167,16 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
               }}
             >
               {renderEditButton("hero1")}
-              <CardMedia
-                component="img"
-                height="320"
-                image={firstCard.image}
+              <ResponsiveImage
+                src={firstCard.image}
                 alt={firstCard.alt || firstCard.title}
-                sx={{ objectFit: "cover" }}
+                variants={heroVariants}
+                sizes="(min-width: 1200px) 556px, (min-width: 900px) 47vw, calc(100vw - 32px)"
+                width={heroVariants?.width}
+                height={320}
+                fetchPriority="high"
+                loading="eager"
+                style={{ display: "block", width: "100%", height: 320, objectFit: "cover" }}
               />
               <CardContent>
                 <Typography variant="overline" sx={{ color: "var(--color-primary)" }}>
@@ -378,7 +250,7 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
         </Grid>
 
       <Box sx={{ maxWidth: 1200, mx: "auto", px: { xs: 2, md: 4 }, pb: 6 }}>
-        <ResumeShoppingSection products={products} />
+        {resumeShopping ?? <ResumeShoppingSection products={products} />}
 
         <Box sx={{ my: 4 }}>
           <Card
@@ -395,6 +267,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
             {renderEditButton("training")}
             <CardMedia
               component="img"
+                loading="lazy"
+                decoding="async"
                 image={trainingBlock.image}
                 alt={trainingBlock.alt || "Training"}
                 sx={{ height: { xs: 260, md: "100%" }, objectFit: "cover" }}
@@ -449,157 +323,9 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
           <Typography variant="h6" sx={{ fontWeight: 800, mb: 2 }}>
             {productsSection.title}
           </Typography>
-          {productsLoading ? (
-            <ProductGridSkeleton count={4} cardHeight={500} imageHeight={220} columns={4} gridSpacing={2} variant="home" />
-          ) : (
-            <Grid container spacing={2} justifyContent="center">
-              {products.length === 0 && (
-                <Grid size={12}>
-                  <Box
-                    sx={{
-                      borderRadius: 2,
-                      p: 3,
-                      bgcolor: "#ffffff",
-                      border: "1px dashed var(--color-border)",
-                      textAlign: "center",
-                      color: "var(--color-text-secondary)",
-                    }}
-                  >
-                    No products found. Add products in the dashboard to see them here.
-                  </Box>
-                </Grid>
-              )}
-              {products.map((item, idx) => {
-              const title = item.title || item.name || `Product ${idx + 1}`;
-              const rawImages = Array.isArray(item.images) ? item.images : [];
-              const gallery = rawImages.map(resolveImage).filter(Boolean);
-              const primaryCandidate =
-                item.image ||
-                item.img ||
-                item.imageUrl ||
-                item.Img ||
-                (Array.isArray(item.images) ? item.images[0] : null);
-              const img = gallery[0] || resolveImage(primaryCandidate);
-              const rawPrice = item.price ?? item.Price;
-              const amount = productsSource === productsFromDb || typeof rawPrice !== "string"
-                ? rawPrice : rawPrice.trim().replace(/^\$/, "");
-              const price = formatCatalogPrice(amount, item.currency ?? item.Currency);
-              const alt = item.alt || item.name || title;
-              const href = item.slug === null ? null : productHref(item, title);
-                return (
-                  <Grid
-                    key={item.id ?? title}
-                    sx={{ display: "flex", justifyContent: "center" }}
-                    size={{
-                      xs: 12,
-                      sm: 6,
-                      md: 3
-                    }}>
-                    <Card
-                      sx={{
-                        width: "100%",
-                        minWidth: 0,
-                        maxWidth: 300,
-                        height: 500,
-                        borderRadius: 2.5,
-                        overflow: "hidden",
-                        bgcolor: "#ffffff",
-                        border: "1px solid var(--color-border)",
-                        position: "relative",
-                        display: "flex",
-                        flexDirection: "column",
-                        cursor: "pointer",
-                        transition: "transform 180ms ease, box-shadow 180ms ease",
-                        "&:hover": { transform: "translateY(-3px)", boxShadow: "0 14px 30px rgba(43,43,43,0.12)" },
-                      }}
-                    >
-                      {href && <Box
-                        component={Link}
-                        href={href}
-                        aria-label={`View ${title}`}
-                        sx={{ position: "absolute", inset: 0, zIndex: 1 }}
-                      />}
-                      <CardMedia
-                        component="img"
-                        height="220"
-                        loading={idx < 2 ? "eager" : "lazy"}
-                        decoding="async"
-                        image={img || "https://placehold.co/400x300?text=Product"}
-                        alt={alt}
-                        sx={{ objectFit: "cover", position: "relative", zIndex: 2, pointerEvents: "none" }}
-                      />
-                      <CardContent sx={{ flexGrow: 1, display: "flex", flexDirection: "column", position: "relative", zIndex: 2, pointerEvents: "none" }}>
-                        <Typography
-                          sx={{
-                            fontWeight: 700,
-                            color: "var(--color-text-primary)",
-                            fontSize: "0.85rem",
-                            lineHeight: 1.25,
-                            display: "-webkit-box",
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: "vertical",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "normal",
-                            mb: 1,
-                          }}
-                        >
-                          {title}
-                        </Typography>
-                        <Typography sx={{ color: "var(--color-text-secondary)", fontSize: "0.85rem", mb: 1 }}>
-                          {price ?? "Price unavailable"}
-                        </Typography>
-                        <Box sx={{ mt: "auto" }}>
-                          <Button
-                            variant="contained"
-                            size="small"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              handleAddToCart(item, title, img);
-                            }}
-                            disabled={price === null || addingProductId === String(item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title)}
-                            sx={{ mt: 1.5, borderRadius: 1.5, textTransform: "none", pointerEvents: "auto", position: "relative", zIndex: 3 }}
-                          >
-                            {addingProductId === String(item.id ?? item.PID ?? item.ProductId ?? item.productId ?? title) ? "Adding..." : "Add to cart"}
-                          </Button>
-                        </Box>
-                        {gallery.length > 1 && (
-                          <Box
-                            sx={{
-                              display: "flex",
-                              gap: 1,
-                              mt: 1.5,
-                              overflowX: "auto",
-                              pb: 1,
-                            }}
-                          >
-                            {gallery.map((thumb, tIdx) => (
-                              <Box
-                                key={`${title}-thumb-${tIdx}`}
-                                component="img"
-                                src={thumb}
-                                loading="lazy"
-                                decoding="async"
-                                alt={`${title} ${tIdx + 1}`}
-                                sx={{
-                                  width: 56,
-                                  height: 56,
-                                  objectFit: "cover",
-                                  borderRadius: 1,
-                                  border: "1px solid var(--color-border)",
-                                  pointerEvents: "none",
-                                }}
-                              />
-                            ))}
-                          </Box>
-                        )}
-                      </CardContent>
-                    </Card>
-                  </Grid>
-                );
-              })}
-            </Grid>
-          )}
+          {catalog ?? (productsLoading ? (
+            <ProductGridSkeleton count={4} columns={4} gridSpacing={2} />
+          ) : <HomeProductGrid products={products} fromCatalog={productsSource === productsFromDb} />)}
         </Box>
 
         <Box sx={{ mb: 5 }}>
@@ -639,7 +365,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                       <Box
                         component="video"
                         src={shot.video || shot.src}
-                        poster={shot.poster || shot.src}
+                        poster={shot.poster || undefined}
+                        preload="none"
                         muted
                         loop
                         controls
@@ -657,6 +384,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                       <Box
                         component="img"
                         src={shot.src}
+                        loading="lazy"
+                        decoding="async"
                         alt={shot.alt || `Action ${idx + 1}`}
                         sx={{
                           width: "100%",
@@ -711,6 +440,8 @@ export default function HeroSection({ initialContent = null, onEdit = {} }) {
                 <CardMedia
                   component="img"
                   image={welcome.image}
+                  loading="lazy"
+                  decoding="async"
                   alt={welcome.alt || "Welcome"}
                   sx={{ height: "100%", objectFit: "cover" }}
                 />

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Alert, Box, Button, Stack, Typography } from "@mui/material";
+import { notificationRequest } from "./useDashboardNotifications";
 
 const API = "/api/dashboard/notifications/push";
 const WORKER = "/dashboard/notification-worker.js";
@@ -17,18 +18,22 @@ async function workerRegistration() {
   return null;
 }
 
-async function waitForWorker() {
-  let timer;
-  try {
-    return await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise((_, reject) => {
-        timer = window.setTimeout(() => reject(new Error("Browser push setup timed out. Reopen notifications to try again.")), 8000);
-      }),
-    ]);
-  } finally {
-    window.clearTimeout(timer);
-  }
+function waitForWorker(registration) {
+  return new Promise((resolve, reject) => {
+    const worker = registration.installing || registration.waiting || registration.active;
+    const timer = window.setTimeout(() => {
+      worker?.removeEventListener("statechange", check);
+      reject(new Error("Browser push setup timed out. Reopen notifications to try again."));
+    }, 8000);
+    function check() {
+      if (registration.active?.state !== "activated") return;
+      window.clearTimeout(timer);
+      worker?.removeEventListener("statechange", check);
+      resolve(registration);
+    }
+    worker?.addEventListener("statechange", check);
+    check();
+  });
 }
 
 async function pushStatus(subscription) {
@@ -44,21 +49,11 @@ async function pushStatus(subscription) {
   return response.json();
 }
 
-async function changeSubscription(method, body) {
-  const response = await fetch(API, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (response.ok) return;
-  const data = await response.json().catch(() => ({}));
-  throw new Error(data.error || "Unable to update browser push.");
-}
-
 export default function DashboardPushSettings() {
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [confirmation, setConfirmation] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -72,8 +67,7 @@ export default function DashboardPushSettings() {
         const subscription = await registration?.pushManager.getSubscription();
         const status = await pushStatus(subscription);
         if (status.publicKey && Notification.permission !== "denied" && !registration?.active) {
-          await navigator.serviceWorker.register(WORKER, { scope: SCOPE });
-          registration = await waitForWorker();
+          registration = await waitForWorker(await navigator.serviceWorker.register(WORKER, { scope: SCOPE }));
         }
         if (mounted) setSettings({ ...status, registration, subscription, permission: Notification.permission });
       } catch (err) {
@@ -90,9 +84,10 @@ export default function DashboardPushSettings() {
   async function toggle() {
     setBusy(true);
     setError("");
+    setConfirmation("");
     try {
       if (settings.subscribed && settings.subscription) {
-        await changeSubscription("DELETE", { endpoint: settings.subscription.endpoint });
+        await notificationRequest("/push", "DELETE", { endpoint: settings.subscription.endpoint });
         await settings.subscription.unsubscribe().catch(() => false);
         setSettings({ ...settings, subscribed: false, subscription: null, permission: Notification.permission });
         return;
@@ -106,8 +101,17 @@ export default function DashboardPushSettings() {
         subscription = null;
       }
       subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
+      const register = () => notificationRequest("/push", "POST", { subscription: subscription.toJSON(), applicationKey: settings.publicKey });
       try {
-        await changeSubscription("POST", { subscription: subscription.toJSON(), applicationKey: settings.publicKey });
+        try {
+          await register();
+        } catch (error) {
+          if (error.status !== 409 || subscription !== settings.subscription) throw error;
+          await subscription.unsubscribe();
+          subscription = null;
+          subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
+          await register();
+        }
       } catch (err) {
         setSettings({ ...settings, subscription, permission: Notification.permission });
         throw err;
@@ -120,6 +124,20 @@ export default function DashboardPushSettings() {
       } else {
         setError(err.message || "Unable to update browser push.");
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendTest() {
+    setBusy(true);
+    setError("");
+    setConfirmation("");
+    try {
+      await notificationRequest("/push/test", "POST", { endpoint: settings.subscription.endpoint });
+      setConfirmation("Test alert queued for this browser.");
+    } catch (err) {
+      setError(err.message);
     } finally {
       setBusy(false);
     }
@@ -141,13 +159,17 @@ export default function DashboardPushSettings() {
           <Typography variant="subtitle2" fontWeight={700}>Browser push</Typography>
           <Typography variant="body2" color="text.secondary">{description}</Typography>
         </Box>
-        {canToggle && (
-          <Button size="small" variant="outlined" disabled={busy} onClick={toggle}>
-            {settings.subscribed ? "Disable" : "Enable"}
-          </Button>
-        )}
+        <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+          {settings?.subscribed && settings.subscription && <Button size="small" disabled={busy} onClick={sendTest}>Send test</Button>}
+          {canToggle && (
+            <Button size="small" variant="outlined" disabled={busy} onClick={toggle}>
+              {settings.subscribed ? "Disable" : "Enable"}
+            </Button>
+          )}
+        </Stack>
       </Stack>
       {error && <Alert severity="error" sx={{ mt: 1 }}>{error}</Alert>}
+      {confirmation && <Alert severity="success" sx={{ mt: 1 }}>{confirmation}</Alert>}
     </Box>
   );
 }

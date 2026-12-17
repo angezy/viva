@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { notFound } from "next/navigation";
+import { Country } from "country-state-city";
 import ProductDetailsClient from "./ProductDetailsClient";
 import { getSiteSettingsServer, siteUrlFor } from "../../lib/siteSettingsServer";
 import {
@@ -12,15 +13,19 @@ import {
 
 const loadProduct = cache(fetchProductDetail);
 const loadSite = cache(getSiteSettingsServer);
+const countryOptions = Country.getAllCountries()
+  .map(({ isoCode, name }) => ({ code: isoCode, label: name }))
+  .sort((a, b) => a.label.localeCompare(b.label));
 
 async function loadPageData(params) {
   const { slug: requestedSlug } = await params;
   const slug = normalizeProductDetailSlug(requestedSlug);
   if (!slug) notFound();
+  const sitePromise = loadSite();
   const product = await loadProduct(slug);
   if (!product) notFound();
   const presentation = productDetailPresentation(product, slug);
-  const site = await loadSite();
+  const site = await sitePromise;
   const canonical = siteUrlFor(site, "/product/" + encodeURIComponent(presentation.slug));
   return { product, presentation, canonical };
 }
@@ -46,7 +51,7 @@ export default async function ProductPage({ params }) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeProductJsonLd(buildProductJsonLd(product, presentation, canonical)) }}
       />
-      <ProductDetailsClient key={presentation.slug} initialProduct={product} recommendedProducts={product.relatedProducts} />
+      <ProductDetailsClient key={presentation.slug} initialProduct={product} recommendedProducts={product.relatedProducts} countryOptions={countryOptions} />
     </>
   );
 }

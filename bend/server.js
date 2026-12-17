@@ -18,9 +18,12 @@ const adminRecordsRouter = require("./routes/adminRecordsRoute");
 const reviewAdminRouter = require("./routes/reviewAdminRoute");
 const chatRouter = require("./routes/chatRoute");
 const contentRouter = require("./routes/contentRoute");
+const notificationDeliveryRouter = require("./routes/notificationDeliveryRoute");
 const { closePool, getPool } = require("./utils/dbConnection");
+const catalogImages = require("./utils/catalogImages");
 const { stripeWebhook } = require("./routes/stripeWebhookRoute");
 const { startCustomerEmailAutomationWorker } = require("./utils/customerEmailAutomation");
+const { startNotificationWorker } = require("./utils/notificationWorker");
 const { recordSecurityEvent } = require("./utils/securityAudit");
 const {
   configuredOrigins,
@@ -164,6 +167,20 @@ async function referencedPublicUpload(req, res, next) {
     return res.status(503).json({ error: "Upload access is temporarily unavailable" });
   }
 }
+app.use([catalogImages.publicPath, `/api${catalogImages.publicPath}`], (req, res, next) => {
+  if (!catalogImages.variantFile.test(req.path.slice(1))) return res.sendStatus(404);
+  return next();
+}, express.static(catalogImages.publicDir, {
+  ...uploadStaticOptions,
+  index: false,
+  redirect: false,
+  maxAge: "1y",
+  immutable: true,
+  setHeaders(res, filePath) {
+    uploadStaticOptions.setHeaders(res, filePath);
+    res.setHeader("Content-Type", filePath.endsWith(".avif") ? "image/avif" : "image/webp");
+  },
+}));
 app.use("/uploads", referencedPublicUpload, express.static(path.join(__dirname, "public", "uploads"), uploadStaticOptions));
 app.use("/api/uploads", referencedPublicUpload, express.static(path.join(__dirname, "public", "uploads"), uploadStaticOptions));
 
@@ -173,6 +190,7 @@ app.use("/", reviewAdminRouter);
 app.use("/", supportRouter);
 app.use("/", chatRouter);
 app.use("/", contentRouter);
+app.use("/", notificationDeliveryRouter);
 app.use("/", router);
 
 async function startApolloServer() {
@@ -230,19 +248,25 @@ function validateProductionSecurityConfig() {
 async function start() {
   let httpServer = null;
   let emailAutomationWorker = null;
+  let notificationWorker = null;
   try {
     validateProductionSecurityConfig();
     await startApolloServer();
     const port = Number(process.env.PORT) || 5000;
     httpServer = app.listen(port);
     emailAutomationWorker = startCustomerEmailAutomationWorker();
+    notificationWorker = startNotificationWorker();
+    const catalogImageWorker = catalogImages.startCatalogImageWorker();
     let shuttingDown = false;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
       emailAutomationWorker?.stop();
+      const notificationStop = notificationWorker?.stop();
+      const catalogImageStop = catalogImageWorker.stop();
       httpServer.close(async () => {
         try {
+          await Promise.all([notificationStop, catalogImageStop]);
           await closePool();
         } catch (error) {
           console.error("Backend shutdown failed while closing the database pool:", error);

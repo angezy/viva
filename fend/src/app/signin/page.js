@@ -59,9 +59,9 @@ export default function SignInPage() {
       try { localStorage.setItem('signinEmail', email) } catch {}
       const session = await fetchSession();
       window.dispatchEvent(new CustomEvent("weluxo:session-updated", { detail: session?.user || null }));
-      toast.success('Logged in!', { description: 'Redirecting to your panel...', duration: 700 });
+      toast.success('Logged in!');
       const destination = returnPath || "/account";
-      setTimeout(() => router.push(destination), 700);
+      router.push(destination);
     } catch (err) {
       setError(err.message || 'Unable to sign in')
       toast.error('Unable to sign in', { description: err.message || 'Something went wrong' })

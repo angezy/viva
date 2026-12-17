@@ -29,4 +29,7 @@
 :r database/migrations/022_google_customer_identities.sql
 :r database/migrations/023_dashboard_notifications.sql
 :r database/migrations/024_cj_import_rrp.sql
+:r database/migrations/025_notification_inbox.sql
+:r database/migrations/026_notification_delivery.sql
+:r database/migrations/027_notification_business_events.sql
 :r database/seeds/seed-system.sql

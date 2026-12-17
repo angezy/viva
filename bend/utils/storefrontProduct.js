@@ -1,25 +1,24 @@
-const CATALOG_SLUG_BATCH_SIZE = 256;
-const CATALOG_SLUG_MAX_BATCHES = 16;
+const CATALOG_SLUG_SCAN_LIMIT = 4096;
 
 function legacyProductSlug(value) {
   return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-async function findLegacyProductId(slug, readPage) {
-  let afterId = null;
-  for (let i = 0; i < CATALOG_SLUG_MAX_BATCHES; i++) {
-    const rows = await readPage(afterId, CATALOG_SLUG_BATCH_SIZE + 1);
-    for (const row of rows.slice(0, CATALOG_SLUG_BATCH_SIZE)) {
-      const id = Number(row.PID);
-      if (!Number.isInteger(id) || (afterId !== null && id <= afterId)) {
-        throw new Error("Catalog product identity is not in ascending order");
-      }
-      if (legacyProductSlug(row.Name) === slug) return id;
-      afterId = id;
+async function findLegacyProductId(slug, readCandidates) {
+  const rows = await readCandidates(CATALOG_SLUG_SCAN_LIMIT + 1);
+  let previousId = null;
+  const candidateCount = Math.min(rows.length, CATALOG_SLUG_SCAN_LIMIT);
+  for (let index = 0; index < candidateCount; index++) {
+    const row = rows[index];
+    const id = Number(row.PID);
+    if (!Number.isInteger(id) || (previousId !== null && id <= previousId)) {
+      throw new Error("Catalog product identity is not in ascending order");
     }
-    if (rows.length <= CATALOG_SLUG_BATCH_SIZE) return null;
+    if (legacyProductSlug(row.Name) === slug) return id;
+    previousId = id;
   }
+  if (rows.length <= CATALOG_SLUG_SCAN_LIMIT) return null;
   const error = new Error("Catalog slug lookup exceeded the scan limit");
   error.code = "CATALOG_SLUG_SCAN_LIMIT";
   throw error;

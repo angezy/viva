@@ -1,104 +1,58 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Alert, Badge, Box, Button, Divider, Drawer, IconButton, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
+import { useRouter } from "next/navigation";
+import { useEffect, useId, useState } from "react";
+import { Alert, Badge, Box, Button, Divider, Drawer, IconButton, List, ListItemButton, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
+import ArrowForward from "@mui/icons-material/ArrowForward";
+import DraftsOutlined from "@mui/icons-material/DraftsOutlined";
 import NotificationsNoneOutlined from "@mui/icons-material/NotificationsNoneOutlined";
 import Close from "@mui/icons-material/Close";
-import DashboardPushSettings from "./DashboardPushSettings";
-
-const API = "/api/dashboard/notifications";
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
+import { NOTIFICATION_CENTER, NOTIFICATION_SETTINGS, notificationCenterHref, updateNotification, useNotificationResource } from "./useDashboardNotifications";
+import { notificationDate, relativeNotificationDate } from "./notificationPresentation.mjs";
 
 export default function NotificationsSection() {
+  const router = useRouter();
   const drawerId = useId();
   const [open, setOpen] = useState(false);
-  const [cursor, setCursor] = useState(null);
-  const [latest, setLatest] = useState(null);
-  const [earlier, setEarlier] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
-  const request = useRef(null);
-  const unread = latest?.unreadCount ?? 0;
-  const page = cursor === null ? latest : earlier;
-
-  const refresh = useCallback(async () => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    const getPage = async (before) => {
-      const query = before === null ? "?summary=1" : `?summary=1&before=${before}`;
-      const response = await fetch(API + query, { signal: controller.signal });
-      if (!response.ok) throw new Error("Unable to load notifications.");
-      return response.json();
-    };
-    try {
-      const [first, previous] = await Promise.all([getPage(null), cursor === null ? null : getPage(cursor)]);
-      if (controller.signal.aborted) return;
-      setLatest(first);
-      setEarlier(previous);
-      setLoadError("");
-    } catch {
-      if (!controller.signal.aborted) setLoadError("Unable to load notifications.");
-    }
-  }, [cursor]);
+  const { data, error, refresh } = useNotificationResource("?summary=1&limit=10", { poll: true });
+  const unread = data?.unreadCount ?? 0;
+  const critical = data?.criticalCount ?? 0;
 
   useEffect(() => {
-    const refreshWhenVisible = () => {
-      if (!document.hidden) void refresh();
+    const openNotification = ({ data }) => {
+      if (data?.type !== "dashboard-notification-open") return;
+      setOpen(false);
+      router.push(notificationCenterHref(data.id));
     };
-    const onWorkerMessage = ({ data }) => {
-      if (data?.type === "dashboard-notification-open") {
-        setCursor(null);
-        setOpen(true);
-        void refresh();
-      }
-      if (data?.type === "dashboard-notification-received") refreshWhenVisible();
+    const openLegacyLink = () => {
+      if (window.location.hash === "#notifications") router.replace(NOTIFICATION_CENTER);
     };
-    const openFromHash = () => {
-      if (window.location.hash !== "#notifications") return;
-      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
-      setCursor(null);
-      setOpen(true);
-    };
-    const frame = window.requestAnimationFrame(() => {
-      openFromHash();
-      void refresh();
-    });
-    const interval = window.setInterval(refreshWhenVisible, 30_000);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    window.addEventListener("hashchange", openFromHash);
-    navigator.serviceWorker?.addEventListener("message", onWorkerMessage);
+    const frame = window.requestAnimationFrame(openLegacyLink);
+    window.addEventListener("hashchange", openLegacyLink);
+    navigator.serviceWorker?.addEventListener("message", openNotification);
     return () => {
-      request.current?.abort();
       window.cancelAnimationFrame(frame);
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-      window.removeEventListener("hashchange", openFromHash);
-      navigator.serviceWorker?.removeEventListener("message", onWorkerMessage);
+      window.removeEventListener("hashchange", openLegacyLink);
+      navigator.serviceWorker?.removeEventListener("message", openNotification);
     };
-  }, [refresh]);
+  }, [router]);
 
-  const close = () => {
+  function close() {
     setOpen(false);
-    setCursor(null);
     setActionError("");
-  };
+  }
 
-  async function update(path, body) {
+  async function markRead(id) {
     setBusy(true);
     setActionError("");
     try {
-      const response = await fetch(API + path, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) throw new Error("Unable to update notifications.");
-      await refresh();
-    } catch {
-      setActionError("Unable to update notifications. Try again.");
+      await updateNotification(id ? { isRead: true } : { throughId: data.latestId }, id);
+    } catch (err) {
+      setActionError(err.message);
     } finally {
       setBusy(false);
     }
@@ -108,20 +62,18 @@ export default function NotificationsSection() {
     <>
       <Tooltip title="Notifications">
         <IconButton
-          type="button"
-          aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
+          aria-label={`Notifications${unread ? `, ${unread} unread` : ""}${critical ? `, ${critical} critical` : ""}`}
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-controls={open ? drawerId : undefined}
           onClick={() => {
-            if (open) return close();
             setOpen(true);
             void refresh();
           }}
           sx={{ color: "inherit" }}
         >
-          <Badge badgeContent={unread} color="error" max={99}>
-            <NotificationsNoneOutlined />
+          <Badge badgeContent={unread} color={critical ? "error" : "primary"} max={99}>
+            <Badge color="error" variant="dot" invisible={!critical} anchorOrigin={{ vertical: "bottom", horizontal: "right" }}><NotificationsNoneOutlined /></Badge>
           </Badge>
         </IconButton>
       </Tooltip>
@@ -129,71 +81,54 @@ export default function NotificationsSection() {
         anchor="right"
         open={open}
         onClose={close}
-        slotProps={{ paper: { id: drawerId, "aria-labelledby": `${drawerId}-title`, sx: { width: "min(100%, 440px)" } } }}
+        slotProps={{ paper: { id: drawerId, "aria-labelledby": `${drawerId}-title`, sx: { width: "min(100%, 430px)" } } }}
       >
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2.5, py: 2 }}>
           <Box>
-            <Typography variant="h6" component="h2" id={`${drawerId}-title`} fontWeight={700}>Notifications</Typography>
-            {latest && <Typography variant="body2" color="text.secondary" aria-live="polite">{unread ? `${unread} unread` : "No unread notifications"}</Typography>}
+            <Typography variant="h6" component="h2" id={`${drawerId}-title`} fontWeight={800}>Notifications</Typography>
+            {data && <Typography variant="body2" color="text.secondary" aria-live="polite">{unread ? `${unread} unread` : "No unread notifications"}{critical > 0 && ` · ${critical} critical`}</Typography>}
           </Box>
           <IconButton aria-label="Close notifications" onClick={close}><Close /></IconButton>
         </Stack>
         <Divider />
-        <DashboardPushSettings />
-        <Divider />
-        <Stack direction="row" sx={{ px: 2, py: 1, justifyContent: "space-between" }}>
-          <Button size="small" onClick={() => void refresh()}>Refresh</Button>
-          <Button size="small" disabled={!unread || !latest?.notifications[0] || busy} onClick={() => update("", { throughId: latest.notifications[0].id })}>
-            Mark all as read
-          </Button>
-        </Stack>
-        <Divider />
-        <Box sx={{ flex: 1, overflowY: "auto", minHeight: 0 }} aria-busy={busy || (!page && !loadError)}>
-          {loadError && <Alert severity="error" sx={{ m: 2 }}>{loadError}</Alert>}
-          {actionError && <Alert severity="error" sx={{ m: 2 }}>{actionError}</Alert>}
-          {!page && !loadError && (
-            <Stack sx={{ px: 2.5, py: 2 }} spacing={1.5} role="status" aria-label="Loading notifications">
-              <Skeleton variant="rounded" height={74} />
-              <Skeleton variant="rounded" height={74} />
-            </Stack>
+        <Box sx={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+          {(error || actionError) && (
+            <Alert severity="error" sx={{ m: 2 }} action={error && <Button color="inherit" size="small" onClick={refresh}>Retry</Button>}>
+              {actionError || error}
+            </Alert>
           )}
-          {page?.notifications.length === 0 && !loadError && (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 2.5, py: 4 }}>
-              {cursor === null ? "No notifications yet." : "No earlier notifications."}
-            </Typography>
-          )}
-          <Box component="ul" sx={{ listStyle: "none", m: 0, p: 0 }}>
-            {page?.notifications.map((note) => (
-              <Box component="li" key={note.id} sx={{ px: 2.5, py: 2, borderBottom: 1, borderColor: "divider", overflowWrap: "anywhere", bgcolor: note.isRead ? "background.paper" : "action.hover" }}>
-                <Typography component="h3" variant="subtitle2" fontWeight={note.isRead ? 500 : 700}>
-                  {note.title || "Notification"}
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: "pre-line", mt: 0.5 }}>{note.message}</Typography>
-                {note.createdAt && (
-                  <Typography component="time" dateTime={note.createdAt} variant="caption" color="text.secondary">
-                    {dateFormat.format(new Date(note.createdAt))}
-                  </Typography>
+          {!data && !error && <Skeleton variant="rounded" height={88} sx={{ m: 2 }} aria-label="Loading notifications" role="status" />}
+          {data?.notifications.length === 0 && <Typography color="text.secondary" sx={{ px: 2.5, py: 3 }}>No notifications yet.</Typography>}
+          <List disablePadding aria-label="Recent notifications">
+            {data?.notifications.map((note) => (
+              <Box component="li" key={note.id} sx={{ display: "flex", alignItems: "center", borderBottom: 1, borderColor: "divider" }}>
+                <ListItemButton component={Link} href={notificationCenterHref(note.id)} onClick={close} sx={{ minWidth: 0, px: 2.5, py: 1.75, alignItems: "flex-start", gap: 1.25 }}>
+                  <Box aria-hidden="true" sx={{ width: 7, height: 7, flexShrink: 0, borderRadius: "50%", mt: 0.9, bgcolor: note.isRead ? "transparent" : "var(--color-primary, #166534)" }} />
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="subtitle2" fontWeight={note.isRead ? 500 : 800}>{note.title || "Notification"}</Typography>
+                    <Typography variant="body2" color="text.secondary" noWrap>{note.message}</Typography>
+                    <Typography component="time" dateTime={note.lastOccurredAt || note.createdAt} title={notificationDate(note.lastOccurredAt || note.createdAt)} variant="caption" color="text.secondary">
+                      {relativeNotificationDate(note.lastOccurredAt || note.createdAt)}
+                    </Typography>
+                    {note.priority === 0 && <Typography component="span" variant="caption" color="error.main" sx={{ ml: 1 }}>Critical</Typography>}
+                    {!note.isRead && <Box component="span" sx={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>Unread</Box>}
+                  </Box>
+                </ListItemButton>
+                {!note.isRead && (
+                  <Tooltip title="Mark read">
+                    <span><IconButton aria-label={`Mark read · ${note.title || "Notification"}`} disabled={busy} onClick={() => markRead(note.id)} sx={{ mr: 1 }}><DraftsOutlined fontSize="small" /></IconButton></span>
+                  </Tooltip>
                 )}
-                <Stack direction="row" sx={{ mt: 0.5, flexWrap: "wrap", gap: 0.5 }}>
-                  {/^\/dashboard\/[\w/-]+$/.test(note.path || "") && (
-                    <Button size="small" component={Link} href={note.path} onClick={close}>View details</Button>
-                  )}
-                  {!note.isRead && <Button size="small" disabled={busy} onClick={() => update(`/${note.id}`, { isRead: true })}>Mark read</Button>}
-                  <Button size="small" color="inherit" disabled={busy} onClick={() => update(`/${note.id}`, { isVisible: false })}>Dismiss</Button>
-                </Stack>
               </Box>
             ))}
-          </Box>
+          </List>
         </Box>
-        {(page?.nextCursor || cursor !== null) && (
-          <>
-            <Divider />
-            <Stack direction="row" sx={{ px: 2, py: 1, justifyContent: "space-between" }}>
-              <Button size="small" disabled={cursor === null || busy} onClick={() => setCursor(null)}>Newest</Button>
-              <Button size="small" disabled={!page?.nextCursor || busy} onClick={() => { setEarlier(null); setCursor(page.nextCursor); }}>Older</Button>
-            </Stack>
-          </>
-        )}
+        <Divider />
+        <Stack spacing={0.75} sx={{ p: 2 }}>
+          <Button component={Link} href={NOTIFICATION_CENTER} onClick={close} variant="contained" endIcon={<ArrowForward />}>Open notification center</Button>
+          <Button disabled={!unread || !data?.latestId || busy} onClick={() => markRead()}>Mark all as read</Button>
+          <Button component={Link} href={NOTIFICATION_SETTINGS} onClick={close} startIcon={<SettingsOutlined />}>Notification settings</Button>
+        </Stack>
       </Drawer>
     </>
   );

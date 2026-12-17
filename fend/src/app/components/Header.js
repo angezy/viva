@@ -42,9 +42,9 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { fetchCart, fetchSession, removeCartItem, updateCartItem } from "../lib/apiClient";
+import { fetchCart, fetchSession, logoutRequest, removeCartItem, updateCartItem } from "../lib/apiClient";
+import { fetchShopCategories } from "../lib/shopCatalog.mjs";
 import { DEFAULT_SITE_CHROME, fetchSiteChrome } from "../lib/siteChrome";
-import { endLiveChatSession } from "../lib/chatSession";
 import { useSiteSettings } from "./SiteThemeProvider";
 
 const DEFAULT_HEADER = {
@@ -133,12 +133,11 @@ export default function Header({ initialHeader = null, initialChrome = null, pre
   }, [initialChrome]);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
 
-    fetch("/api/shop/categories", { cache: "no-store", signal: controller.signal })
-      .then((response) => (response.ok ? response.json() : []))
+    fetchShopCategories()
       .then((labels) => {
-        if (controller.signal.aborted) return;
+        if (!active) return;
         const categories = new Map();
         if (Array.isArray(labels)) {
           labels.forEach((value) => {
@@ -152,10 +151,10 @@ export default function Header({ initialHeader = null, initialChrome = null, pre
         setCatalogCategories([...categories.values()].sort((a, b) => a.label.localeCompare(b.label)));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCatalogCategories([]);
+        if (active) setCatalogCategories([]);
       });
 
-    return () => controller.abort();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -307,8 +306,7 @@ export default function Header({ initialHeader = null, initialChrome = null, pre
     event.preventDefault();
     if (preview) return;
     setAccountAnchor(null);
-    await endLiveChatSession();
-    await fetch("/api/auth/signout?role=customer", { method: "POST" });
+    await logoutRequest();
     setSession(null);
     window.dispatchEvent(new CustomEvent("weluxo:session-updated", { detail: null }));
     router.push("/signin");

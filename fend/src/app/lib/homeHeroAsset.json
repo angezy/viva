@@ -1,0 +1,25 @@
+{
+  "bundled": {
+    "path": "/images/home/hero-af4c0c7729f7e32e.png",
+    "hash": "af4c0c7729f7e32e99c596ad754711877058b0918b5cb0ff6e3227659cd96f5b",
+    "width": 448,
+    "height": 448,
+    "widths": [
+      320,
+      448
+    ]
+  },
+  "production": {
+    "source": "https://cf.cjdropshipping.com/a2e6e991-444d-4db2-8a31-29602ccaf8aa.jpg",
+    "path": "/images/home/hero-96eb2d9d18f09662.jpg",
+    "base": "/images/home/hero-96eb2d9d18f09662",
+    "width": 800,
+    "height": 800,
+    "widths": [
+      320,
+      480,
+      640,
+      800
+    ]
+  }
+}

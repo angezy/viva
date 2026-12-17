@@ -3,6 +3,7 @@
 import { endLiveChatSession } from "./chatSession";
 
 export const API_BASE = "";
+let pendingSession;
 
 async function parseJsonSafe(res) {
   try {
@@ -24,6 +25,7 @@ export async function loginRequest(email, password, expectedRole, { linkGoogle }
     const message = data?.error || data?.message || `Login failed (${res.status})`;
     throw new Error(message);
   }
+  pendingSession = undefined;
   return data;
 }
 
@@ -56,13 +58,22 @@ export function resetPassword(email, resetToken, password) {
 export async function logoutRequest() {
   await endLiveChatSession();
   await fetch(`${API_BASE}/api/auth/signout?role=customer`, { method: "POST", credentials: "include" });
+  pendingSession = undefined;
 }
 
-export async function fetchSession() {
-  const res = await fetch(`${API_BASE}/api/session`, { credentials: "include" });
-  if (res.status === 401) return null;
-  const data = await parseJsonSafe(res);
-  return data?.user ? data : null;
+export function fetchSession() {
+  if (pendingSession) return pendingSession;
+  const request = fetch(`${API_BASE}/api/session`, { credentials: "include", cache: "no-store" })
+    .then(async (response) => {
+      if (!response.ok) return null;
+      const data = await parseJsonSafe(response);
+      return data?.user ? data : null;
+    })
+    .finally(() => {
+      if (pendingSession === request) pendingSession = undefined;
+    });
+  pendingSession = request;
+  return request;
 }
 
 export async function fetchProfile() {
@@ -359,6 +370,15 @@ export async function saveCartItem(item) {
   if (!res.ok) throw new Error(data?.error || "Unable to save item");
   notifyCartUpdated(data);
   return data;
+}
+
+export async function fetchSavedProductStatus(productId) {
+  const response = await fetch(`${API_BASE}/api/saved-products/${encodeURIComponent(productId)}`, {
+    credentials: "include", cache: "no-store",
+  });
+  if (response.status === 401) return false;
+  if (!response.ok) throw new Error("Unable to load saved product state");
+  return (await response.json()).saved === true;
 }
 
 export async function fetchSavedProducts() {

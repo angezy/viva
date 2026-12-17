@@ -333,9 +333,11 @@ async function addEvent(requestable, ticketId, actorId, action, oldValue, newVal
 async function notifyTicketEvent(pool, ticket, eventType, addedMessage) {
   if (eventType === "created" || (eventType === "message_added" && addedMessage?.senderType === "customer")) {
     const created = eventType === "created";
-    await recordDashboardNotification({
+    const categoryEvent = { Refund: "customer.refund_requested", Return: "customer.return_requested" }[ticket.category];
+    void recordDashboardNotification({
+      eventType: created ? categoryEvent || "customer.new_support_ticket" : "customer.new_message",
       title: created ? `New support ticket ${ticket.ticketNumber}` : `Customer replied to ${ticket.ticketNumber}`,
-      message: ticket.subject,
+      message: created ? `A new ${ticket.category.toLowerCase()} ticket needs review.` : "A customer replied to an existing ticket.",
       path: `/dashboard/tikects/${ticket.id}`,
       eventKey: created ? `ticket-created:${ticket.id}` : `ticket-reply:${addedMessage.id}`,
     }, pool);

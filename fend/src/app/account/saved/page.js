@@ -1,17 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
 import { useEffect, useState } from "react";
+import { Button } from "@mui/material";
 import { addToCart, fetchSavedProducts, fetchSession, removeSavedProduct } from "../../lib/apiClient";
 import { hideSupplierBranding } from "../../lib/customerFacingText";
 import { AccountPageSkeleton } from "../../components/LoadingSkeletons";
+import ProductCard from "../../components/ProductCard";
 import styles from "../account.module.css";
 
-const FALLBACK_IMAGE = "https://placehold.co/480x480?text=Weluxo";
-
 function productImage(item) {
-  return item?.images?.[0] || item?.img || item?.image || FALLBACK_IMAGE;
+  return item?.images?.[0] || item?.img || item?.image || "";
 }
 
 function productName(item) {
@@ -149,24 +148,35 @@ export default function SavedProductsPage() {
               const busy = pendingId === id;
               const outOfStock = Number(item.stock) === 0;
               return (
-                <article className={styles.savedCard} key={id}>
-                  <Link href={`/product/${id}`} className={styles.savedImageLink}>
-                    <Image className={styles.savedImage} src={productImage(item)} alt={item.alt || productName(item)} width={480} height={480} sizes="(max-width: 600px) 100vw, 240px" unoptimized />
-                  </Link>
-                  <div className={styles.savedCardBody}>
-                    <div className={styles.savedMeta}>{hideSupplierBranding(item.brand, "Weluxo")}{item.category ? ` · ${item.category}` : ""}</div>
-                    <Link href={`/product/${id}`} className={styles.savedTitle}>{productName(item)}</Link>
-                    <div className={styles.savedPrice}>{money(item.price)}</div>
-                    <div className={styles.savedActions}>
-                      <button className={styles.primaryBtn} type="button" onClick={() => handleMoveToCart(item)} disabled={busy || outOfStock}>
-                        {busy ? "Updating..." : outOfStock ? "Out of stock" : "Move to cart"}
-                      </button>
-                      <button className={styles.ghostBtn} type="button" onClick={() => handleRemove(item)} disabled={busy}>
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                </article>
+                <ProductCard
+                  key={id}
+                  href={`/product/${id}`}
+                  image={productImage(item)}
+                  alt={item.alt}
+                  title={productName(item)}
+                  price={money(item.price)}
+                  actionLabel={busy ? "Updating..." : outOfStock ? "Out of stock" : "Move to cart"}
+                  onAction={() => handleMoveToCart(item)}
+                  actionDisabled={busy || outOfStock}
+                  sx={{ maxWidth: 300, justifySelf: "center" }}
+                >
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    size="small"
+                    onClick={() => handleRemove(item)}
+                    disabled={busy}
+                    sx={{
+                      color: "var(--color-surface)",
+                      borderColor: "color-mix(in srgb, var(--color-surface) 70%, transparent)",
+                      "&:hover": { borderColor: "var(--color-surface)" },
+                      "&.Mui-focusVisible": { outline: "2px solid var(--color-surface)", outlineOffset: 3 },
+                      "&.Mui-disabled": { color: "var(--color-surface)", borderColor: "var(--color-surface)", opacity: 0.6 },
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </ProductCard>
               );
             })}
           </div>

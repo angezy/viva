@@ -2,6 +2,8 @@ const crypto = require("crypto");
 const sql = require("mssql");
 const { getPool } = require("../utils/dbConnection");
 const { recordSecurityEvent } = require("../utils/securityAudit");
+const { signalKey, stripeDisputeState, stripeEventNotice } = require("../utils/notificationSignals");
+const { publishStripeNotification, saveStripeDisputeState } = require("../utils/stripeNotificationOutbox");
 
 const PAID_EVENT_TYPES = new Set([
   "checkout.session.completed",
@@ -13,7 +15,7 @@ const RELEASE_EVENT_TYPES = new Set([
   "checkout.session.async_payment_failed",
 ]);
 const PAYMENT_FAILURE_EVENT_TYPES = new Set(["payment_intent.payment_failed"]);
-const REFUND_EVENT_TYPES = new Set(["charge.refunded", "charge.refund.updated"]);
+const REFUND_EVENT_TYPES = new Set(["charge.refunded"]);
 
 function verifyStripeSignature(payload, signatureHeader, secret, toleranceSeconds = 300, now = Date.now()) {
   if (!Buffer.isBuffer(payload) || !signatureHeader || !secret) return false;
@@ -52,6 +54,31 @@ function stripeEventAmountCents(event) {
     return Number(object.amount_total);
   }
   return Number(object.amount_received ?? object.amount);
+}
+
+function stripePaidIssue(event, checkout, paymentId) {
+  const object = event.data.object;
+  if (!checkout) {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(object.metadata?.checkout_id || ""))) return null;
+    return ["payment.captured_without_order", "Captured payment could not be matched", "Stripe confirmed a payment for a Weluxo checkout reference that is missing locally. Reconcile it in Stripe."];
+  }
+  if (checkout.provider_payment_id && paymentId && checkout.provider_payment_id !== paymentId
+    && ["paid", "refunded"].includes(String(checkout.payment_status).toLowerCase())) {
+    return ["payment.duplicate_charge", "Multiple captured payments for one checkout", "Stripe confirmed a different payment for a checkout already linked to a captured payment. Reconcile it before taking action."];
+  }
+  if (stripeEventAmountCents(event) !== Math.round(Number(checkout.total_amount) * 100)
+    || String(object.currency || "").toUpperCase() !== String(checkout.currency).toUpperCase()) {
+    return ["payment.amount_mismatch", "Stripe payment amount or currency mismatch", "The captured payment differs from the recorded checkout total. Review the Stripe payment and checkout."];
+  }
+  if (!checkout.order_id && (String(checkout.checkout_status).toLowerCase() === "expired" || ["failed", "refunded"].includes(String(checkout.payment_status).toLowerCase()))) {
+    return ["payment.captured_without_order", "Captured payment needs reconciliation", "Stripe reported a captured payment for a checkout that cannot be completed automatically."];
+  }
+  return null;
+}
+
+function checkoutPaymentNotice(issue, event, checkout, paymentId) {
+  const [eventType, title, message] = issue;
+  return { eventType, title, message, path: "/dashboard/finance", eventKey: signalKey(eventType, `${checkout?.id || "unmatched"}:${paymentId || event.id}`) };
 }
 
 async function releaseReservations(transaction, checkoutId, finalStatus) {
@@ -137,23 +164,26 @@ async function stripeWebhook(req, res) {
       `);
     const checkout = checkoutResult.recordset?.[0] || null;
 
-    const disposition = stripeEventDisposition(event);
+    const disposition = event.account ? "ignore" : stripeEventDisposition(event);
+    let notice = stripeEventNotice(event);
+    const dispute = stripeDisputeState(event);
+    if (dispute) await saveStripeDisputeState(transaction, dispute);
     if (disposition === "paid") {
-      if (!checkout) throw new Error("Checkout session was not found");
       // checkout.session.completed can be emitted while an asynchronous payment
       // is still pending. A later succeeded event is authoritative in that case.
       if (stripeEventIsPaid(event)) {
+        const issue = stripePaidIssue(event, checkout, providerPaymentId);
+        if (issue) notice = checkoutPaymentNotice(issue, event, checkout, providerPaymentId);
+        if (checkout && !issue) {
         const checkoutStatus = String(checkout.checkout_status || "").toLowerCase();
         const paymentStatus = String(checkout.payment_status || "").toLowerCase();
         if (checkoutStatus !== "expired" && !["failed", "refunded"].includes(paymentStatus)) {
-          if (stripeEventAmountCents(event) !== Math.round(Number(checkout.total_amount) * 100)) throw new Error("Stripe amount does not match checkout");
-          if (String(object.currency || "").toUpperCase() !== String(checkout.currency).toUpperCase()) throw new Error("Stripe currency does not match checkout");
           await new sql.Request(transaction)
             .input("CheckoutId", sql.UniqueIdentifier, checkout.id)
             .input("ProviderPaymentId", sql.NVarChar(255), providerPaymentId)
             .query(`
             UPDATE [Commerce].[SecureCheckoutSessions]
-            SET [checkout_status] = N'Paid', [payment_status] = N'Paid',
+            SET [checkout_status] = CASE WHEN [order_id] IS NULL THEN N'Paid' ELSE [checkout_status] END, [payment_status] = N'Paid',
                 [provider_payment_id] = COALESCE(NULLIF(@ProviderPaymentId, N''), [provider_payment_id]),
                 [paid_at] = COALESCE([paid_at], SYSUTCDATETIME()), [updated_at] = SYSUTCDATETIME()
             WHERE [id] = @CheckoutId;
@@ -162,8 +192,9 @@ async function stripeWebhook(req, res) {
             WHERE [checkout_id] = @CheckoutId AND [reservation_status] = N'Active';
           `);
         }
+        }
       }
-    } else if (disposition === "release" && checkout) {
+    } else if (disposition === "release" && checkout && String(checkout.payment_status).toLowerCase() !== "paid") {
       await releaseReservations(transaction, checkout.id, event.type.endsWith("expired") ? "Expired" : "Failed");
     } else if (disposition === "payment_failed" && checkout) {
       // A card PaymentIntent can fail while the hosted Checkout session remains
@@ -173,7 +204,7 @@ async function stripeWebhook(req, res) {
         SET [checkout_status] = N'PaymentFailed', [updated_at] = SYSUTCDATETIME()
         WHERE [id] = @CheckoutId AND [payment_status] = N'Pending' AND [checkout_status] NOT IN (N'Expired', N'Completed');
       `);
-    } else if (disposition === "refunded" && checkout) {
+    } else if (disposition === "refunded" && checkout && object.refunded === true) {
       await new sql.Request(transaction)
         .input("CheckoutId", sql.UniqueIdentifier, checkout.id)
         .input("ProviderEventId", sql.NVarChar(255), event.id)
@@ -185,12 +216,22 @@ async function stripeWebhook(req, res) {
           INSERT INTO [Commerce].[InventoryAdjustments] ([checkout_id], [provider_event_id], [decision], [reason])
           VALUES (@CheckoutId, @ProviderEventId, N'ReviewRequired', N'Stripe refund requires fulfillment-aware inventory decision');
       `);
+      notice = {
+        eventType: "payment.refund_completed", title: "Full refund completed",
+        message: "Stripe confirmed a full refund. Review the fulfillment-aware inventory decision.",
+        path: "/dashboard/finance", eventKey: signalKey("payment.refund_completed", object.id),
+      };
     }
 
     await new sql.Request(transaction)
       .input("EventId", sql.NVarChar(255), event.id)
-      .query("UPDATE [Integration].[WebhookEvents] SET [processing_status] = N'Processed', [processed_at] = SYSUTCDATETIME() WHERE [provider] = N'stripe' AND [event_id] = @EventId");
+      .input("NotificationPayload", sql.NVarChar(sql.MAX), notice ? JSON.stringify(notice) : null)
+      .input("NotificationPending", sql.Bit, Boolean(notice))
+      .query(`UPDATE [Integration].[WebhookEvents] SET [processing_status] = N'Processed',
+        [processed_at] = SYSUTCDATETIME(), [notification_payload] = @NotificationPayload, [notification_pending] = @NotificationPending
+        WHERE [provider] = N'stripe' AND [event_id] = @EventId`);
     await transaction.commit();
+    if (notice) void publishStripeNotification(pool, event.id, notice);
     await recordSecurityEvent({ pool, eventType: "webhook.stripe_processed", actor: null, resourceType: "stripe_event", resourceId: event.id, metadata: { eventType: event.type, disposition } });
     return res.json({ received: true });
   } catch (error) {
@@ -205,6 +246,7 @@ module.exports = {
   stripeEventAmountCents,
   stripeEventDisposition,
   stripeEventIsPaid,
+  stripePaidIssue,
   stripeWebhook,
   verifyStripeSignature,
 };

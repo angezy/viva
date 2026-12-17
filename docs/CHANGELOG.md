@@ -2,7 +2,29 @@
 
 Record a single dated entry for each completed, meaningful behavior, architecture, or workflow change. Include compatibility or migration implications when applicable and link to the relevant knowledge. Use Git for file-level detail.
 
+## 2026-12-17
+
+- [Checkout] Retry transient CJ connection failures when checking live shipping rates. Return a temporary outage message for provider failures and include the failed API path and network code in backend logs. See [CJ Dropshipping](commerce.md#fulfillment-and-email).
+
+- [Checkout] Restored live shipping lookup for products with legacy CJ import references and matched selected variants to their own CJ IDs. Unlinked items now produce a shipping error that directs shoppers to support. See [CJ Dropshipping](commerce.md#fulfillment-and-email).
+
+- [Storefront] Reduced product detail latency by collapsing the legacy slug scan into one SQL query, overlapping detail reads and starting site settings alongside product details. The product request allows up to 12 seconds for slow upstream responses. See [storefront and checkout](commerce.md#storefront-and-checkout).
+
 ## 2026-12-16
+
+- [API Products] Fixed Fetch Details for CJ SKUs that require an exact variant lookup or appear inside grouped search results. Search requires a matching SKU before preview or import. See [CJ Dropshipping](commerce.md#fulfillment-and-email).
+
+- Audited the live storefront and moved published homepage content and hero image discovery to the server. Removed the fixed welcome-offer delay, added responsive CJ catalog image processing with a resumable backfill, trimmed collection and cart catalog reads, and shared duplicate storefront initialization requests. [Performance evidence and release procedure](storefront-performance.md).
+
+- [Dashboard] Expanded notifications into a permission-scoped staff inbox with personal read state, incident triage, durable push retries, and business rules backed by Stripe, CJ, support, and recorded sales data. Apply migrations 025–027 before release. See [notification system and event coverage](notification-system.md).
+
+- [Storefront] Product card overlays and actions now use the configured site colors. See [storefront and checkout](commerce.md#storefront-and-checkout).
+
+- [Storefront] Made product cards full-photo with the name, price and action overlaid at the bottom. See [storefront and checkout](commerce.md#storefront-and-checkout).
+
+- [Dashboard] Added a dedicated owner notification center with search, Inbox, Unread and Dismissed views, and restore actions. The bell previews recent alerts and push clicks open the relevant notification. See [staff and support](architecture.md#staff-and-support).
+
+- [Storefront] Removed product-brand labels from product details, related and category cards, the cart, and saved products. See [storefront and checkout](commerce.md#storefront-and-checkout).
 
 - [Storefront] Products with model and color variants show unique model buttons and color tiles. Each selection resolves to an existing catalog variant. See [storefront and checkout](commerce.md#storefront-and-checkout).
 

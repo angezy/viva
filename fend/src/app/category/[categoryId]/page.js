@@ -14,9 +14,6 @@ import { hideSupplierBranding } from "../../lib/customerFacingText";
 
 export const dynamic = "force-dynamic";
 
-const FALLBACK_IMAGE =
-  "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=900&q=80";
-
 function slugify(value) {
   return String(value || "")
     .normalize("NFKD")
@@ -40,7 +37,7 @@ function getProductSlug(product) {
 
 function getImage(product) {
   const galleryImage = Array.isArray(product.images) ? product.images.find((image) => typeof image === "string" && image.trim()) : "";
-  return galleryImage || product.img || product.Img || product.IMG || product.image || product.imageUrl || FALLBACK_IMAGE;
+  return galleryImage || product.img || product.Img || product.IMG || product.image || product.imageUrl || "";
 }
 
 function normalizeProduct(product = {}) {
@@ -56,16 +53,20 @@ function normalizeProduct(product = {}) {
     brand: hideSupplierBranding(product.brand || product.Brand, "Weluxo"),
     description: hideSupplierBranding(product.description || product.Description, "No description available."),
     image: getImage(product),
+    imageVariants: product.imageVariants,
     price: Number.isFinite(price) ? price : 0,
     alt: hideSupplierBranding(product.alt || product.Alt, title),
   };
 }
 
-async function getCatalog() {
+async function getCatalog(slug) {
   const backendUrl = process.env.BACKEND_URL?.replace(/\/$/, "");
   if (!backendUrl) throw new Error("Backend is not configured.");
 
-  const response = await fetch(`${backendUrl}/api/shop`, { cache: "no-store" });
+  const response = await fetch(`${backendUrl}/api/shop/collection/${encodeURIComponent(slug)}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(8_000),
+  });
   const data = await response.json().catch(() => null);
   if (!response.ok) throw new Error(data?.error || "Unable to load products.");
   return Array.isArray(data) ? data.map(normalizeProduct) : [];
@@ -115,10 +116,11 @@ function CategoryError() {
 export default async function CategoryPage({ params }) {
   const { categoryId } = await params;
   const requestedSlug = slugify(categoryId);
+  if (!requestedSlug || requestedSlug.length > 255) notFound();
   let products;
 
   try {
-    products = await getCatalog();
+    products = await getCatalog(requestedSlug);
   } catch (error) {
     console.error("Category page failed to load catalog:", error);
     return <CategoryError />;

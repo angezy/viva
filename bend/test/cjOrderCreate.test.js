@@ -2,6 +2,19 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { confirmCjOrder, createCjOrder, payCjOrderBalance, resetCjTrackingCache } = require("../utils/cjTracking");
 
+test("CJ order creation does not replay a request after an ambiguous connection failure", async () => {
+  resetCjTrackingCache();
+  let attempts = 0;
+  await assert.rejects(createCjOrder({ orderNumber: "WLX-123" }, {
+    fetchImpl: async () => {
+      attempts += 1;
+      throw new TypeError("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+    },
+    env: { CJ_ACCESS_TOKEN: "test-token" },
+  }), { code: "CJ_TRANSPORT_ERROR", networkCode: "UND_ERR_SOCKET", path: "shopping/order/createOrderV3" });
+  assert.equal(attempts, 1);
+});
+
 test("CJ order creation uses the server token and returns CJ's order id", async () => {
   resetCjTrackingCache();
   const calls = [];

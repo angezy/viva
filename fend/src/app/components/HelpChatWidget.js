@@ -8,6 +8,7 @@ import SendRoundedIcon from "@mui/icons-material/SendRounded";
 import SupportAgentOutlinedIcon from "@mui/icons-material/SupportAgentOutlined";
 import { useSiteSettings } from "./SiteThemeProvider";
 import { clearLiveChatSession, loadSessionChatMessages, saveSessionChatMessages } from "../lib/chatSession";
+import { fetchSession } from "../lib/apiClient";
 
 const DEFAULT_CHAT_STORE_NAME = process.env.NEXT_PUBLIC_STORE_NAME || "Your Store";
 const DEFAULT_CONFIG = {
@@ -144,8 +145,7 @@ export default function HelpChatWidget({ floating = true, initialOpen = false, t
 
   useEffect(() => {
     let active = true;
-    fetch("/api/session", { credentials: "include", cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
+    fetchSession()
       .then((data) => {
         if (!active) return;
         const account = data?.user;

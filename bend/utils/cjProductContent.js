@@ -87,6 +87,40 @@ function resolveCjVariantName(variant) {
   );
 }
 
+function cjSkuKey(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function findCjVariantBySku(variants, reference) {
+  const sku = cjSkuKey(reference);
+  return sku && Array.isArray(variants) ? variants.find((variant) =>
+    [variant?.variantSku, variant?.variantSKU, variant?.sku].some((value) => cjSkuKey(value) === sku)
+  ) : undefined;
+}
+
+function matchCjProductSearch(data, reference) {
+  const sku = cjSkuKey(reference);
+  if (!sku) return null;
+  const pages = [data, data?.content, data?.list, data?.records].filter(Array.isArray).flat();
+  if (Array.isArray(data?.productList)) pages.push(data);
+  const products = pages.flatMap((page) => Array.isArray(page?.productList) ? page.productList : [page]);
+  let prefixMatch = null;
+  let prefixLength = 0;
+  for (const product of products) {
+    const productSkus = [product?.sku, product?.productSku, product?.spu].map(cjSkuKey).filter(Boolean);
+    if (productSkus.includes(sku) || cjSkuKey(product?.variantSku) === sku || findCjVariantBySku(product?.variants, sku)) {
+      return { product, exact: true };
+    }
+    for (const candidate of productSkus) {
+      if (candidate.length > prefixLength && sku.startsWith(candidate)) {
+        prefixMatch = product;
+        prefixLength = candidate.length;
+      }
+    }
+  }
+  return prefixMatch ? { product: prefixMatch, exact: false } : null;
+}
+
 function priceRange(min = null, max = min) {
   const text = min === null ? null : min === max ? min.toFixed(2) : `${min.toFixed(2)} - ${max.toFixed(2)}`;
   return { min, max, text };
@@ -278,6 +312,8 @@ function sanitizeCjDescription(value) {
 
 module.exports = {
   extractCjImageUrls,
+  findCjVariantBySku,
+  matchCjProductSearch,
   mergeCjVariantDetails,
   resolveCjBrandName,
   resolveCjProductName,

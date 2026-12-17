@@ -14,6 +14,11 @@ let accessTokenPromise = null;
 let requestQueue = Promise.resolve();
 let lastRequestAt = 0;
 
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNABORTED", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EAI_AGAIN", "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET",
+]);
+
 function requestTimeout(env = process.env) {
   const configuredTimeout = Number(env.CJ_REQUEST_TIMEOUT_MS);
   return Number.isFinite(configuredTimeout) ? Math.min(60_000, Math.max(5_000, configuredTimeout)) : 20_000;
@@ -38,7 +43,7 @@ function scheduleRequest(task, env) {
 }
 
 class CjTrackingError extends Error {
-  constructor(message, { retryable = false, statusCode = null, code = null, providerMessage = "", requestId = "", path = "" } = {}) {
+  constructor(message, { retryable = false, statusCode = null, code = null, providerMessage = "", requestId = "", path = "", networkCode = null } = {}) {
     super(message);
     this.name = "CjTrackingError";
     this.retryable = retryable;
@@ -47,6 +52,7 @@ class CjTrackingError extends Error {
     this.providerMessage = providerMessage;
     this.requestId = requestId;
     this.path = path;
+    this.networkCode = networkCode;
   }
 }
 
@@ -87,8 +93,29 @@ async function responseJson(response) {
       return JSON.parse(safeJson);
     }
     return await response.json();
-  } catch (_error) {
-    return null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+async function fetchCjResponse(path, execute, env) {
+  try {
+    return await scheduleRequest(async () => {
+      const response = await execute();
+      return { response, payload: await responseJson(response) };
+    }, env);
+  } catch (error) {
+    const causeCode = error?.cause?.code || error?.cause?.errors?.[0]?.code || error?.code;
+    const timedOut = error?.name === "TimeoutError";
+    const safeCauseCode = /^[A-Z][A-Z0-9_]{1,63}$/.test(causeCode || "") ? causeCode : null;
+    const networkCode = timedOut ? "ETIMEDOUT" : safeCauseCode;
+    throw new CjTrackingError("Could not reach the CJ API", {
+      code: "CJ_TRANSPORT_ERROR",
+      path,
+      networkCode,
+      retryable: timedOut || TRANSIENT_NETWORK_CODES.has(networkCode) || (!causeCode && error instanceof TypeError),
+    });
   }
 }
 
@@ -106,17 +133,21 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function requestAccessToken(fetchImpl, env) {
+async function requestAccessToken(fetchImpl, env, retryTransient) {
   const apiKey = String(env.CJ_API_KEY || env.CJ_API_TOKEN || env.CJ_TOKEN || "").trim();
   if (!apiKey) throw new CjTrackingError("CJ tracking is not configured");
 
-  const response = await scheduleRequest(() => fetchImpl(`${CJ_API_BASE_URL}/authentication/getAccessToken`, {
+  const path = "authentication/getAccessToken";
+  const execute = () => fetchImpl(`${CJ_API_BASE_URL}/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ apiKey }),
     signal: AbortSignal.timeout(requestTimeout(env)),
-  }), env);
-  const payload = await responseJson(response);
+  });
+  const { response, payload } = await fetchCjResponse(path, execute, env).catch((error) => {
+    if (!(retryTransient && error.retryable)) throw error;
+    return fetchCjResponse(path, execute, env);
+  });
   const token = String(payload?.data?.accessToken || "").trim();
   if (!response.ok || !token || payload?.result === false || payload?.success === false) {
     throw new CjTrackingError("CJ authentication failed", {
@@ -125,28 +156,28 @@ async function requestAccessToken(fetchImpl, env) {
       code: payload?.code ?? null,
       providerMessage: String(payload?.message || "").slice(0, 500),
       requestId: String(payload?.requestId || "").slice(0, 100),
-      path: "authentication/getAccessToken",
+      path,
     });
   }
   return cacheAccessToken(token, payload?.data?.accessTokenExpiryDate);
 }
 
-async function getAccessToken({ fetchImpl = global.fetch, env = process.env } = {}) {
+async function getAccessToken({ fetchImpl = global.fetch, env = process.env, retryTransient = false } = {}) {
   const suppliedToken = String(env.CJ_ACCESS_TOKEN || "").trim();
   if (suppliedToken) return suppliedToken;
   if (typeof fetchImpl !== "function") throw new CjTrackingError("Fetch is unavailable for CJ tracking");
   if (accessTokenCache?.expiresAt > Date.now()) return accessTokenCache.token;
   if (!accessTokenPromise) {
-    accessTokenPromise = requestAccessToken(fetchImpl, env).finally(() => { accessTokenPromise = null; });
+    accessTokenPromise = requestAccessToken(fetchImpl, env, retryTransient).finally(() => { accessTokenPromise = null; });
   }
   return accessTokenPromise;
 }
 
-async function requestCj(path, { method = "GET", query, body, bodyJson, fetchImpl = global.fetch, env = process.env } = {}) {
+async function requestCj(path, { method = "GET", query, body, bodyJson, retryTransient = false, fetchImpl = global.fetch, env = process.env } = {}) {
   if (!configured(env)) throw new CjTrackingError("CJ integration is not configured");
   if (typeof fetchImpl !== "function") throw new CjTrackingError("Fetch is unavailable for CJ integration");
 
-  const token = await getAccessToken({ fetchImpl, env });
+  const token = await getAccessToken({ fetchImpl, env, retryTransient });
   const url = new URL(`${CJ_API_BASE_URL}/${String(path || "").replace(/^\/+/, "")}`);
   for (const [key, value] of Object.entries(query || {})) {
     if (value !== undefined && value !== null && String(value).trim()) url.searchParams.append(key, String(value));
@@ -163,15 +194,24 @@ async function requestCj(path, { method = "GET", query, body, bodyJson, fetchImp
     ...(hasBody ? { body: bodyJson === undefined ? JSON.stringify(body) : bodyJson } : {}),
     signal: AbortSignal.timeout(requestTimeout(env)),
   });
-  let response = await scheduleRequest(executeRequest, env);
-  let payload = await responseJson(response);
+  let result;
+  try {
+    result = await fetchCjResponse(path, executeRequest, env);
+  } catch (error) {
+    if (!(retryTransient && error.retryable)) throw error;
+  }
   // The request was rejected before order creation, so a single queued retry
   // is safe. It also covers a fresh access-token request counting toward the
   // same CJ account-wide QPS limit.
-  if (rateLimited(response, payload)) {
+  if (result && rateLimited(result.response, result.payload)) {
     await wait(rateLimitRetryDelay(env));
-    response = await scheduleRequest(executeRequest, env);
-    payload = await responseJson(response);
+    result = await fetchCjResponse(path, executeRequest, env);
+  } else if (!result || (retryTransient && (result.response.status >= 500 || (result.response.ok && !result.payload)))) {
+    result = await fetchCjResponse(path, executeRequest, env);
+  }
+  const { response, payload } = result;
+  if (retryTransient && response.ok && !payload) {
+    throw new CjTrackingError("CJ returned an unreadable response", { code: "CJ_INVALID_RESPONSE", path, retryable: true });
   }
   if (!response.ok || payload?.result === false || payload?.success === false) {
     throw new CjTrackingError("CJ request failed", {
@@ -322,7 +362,7 @@ async function fetchTracking(trackingNumber, { fetchImpl = global.fetch, env = p
     headers: { "CJ-Access-Token": token, Accept: "application/json" },
     signal: AbortSignal.timeout(requestTimeout(env)),
   });
-  const payload = await responseJson(response);
+  const payload = await responseJson(response).catch(() => null);
   if (!response.ok || payload?.result === false || payload?.success === false) {
     throw new CjTrackingError("CJ tracking lookup failed", { retryable: response.status >= 500 || response.status === 429 });
   }

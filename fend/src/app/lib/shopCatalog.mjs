@@ -43,8 +43,8 @@ export function catalogQuery({ search, category, sort, after, before, limit, col
   return params.toString();
 }
 
-export async function fetchCatalog(query, signal) {
-  const response = await fetch(`/api/shop/catalog${query ? `?${query}` : ""}`, { signal, cache: "no-store" });
+export async function fetchCatalog(query, signal, origin = "") {
+  const response = await fetch(`${origin}/api/shop/catalog${query ? `?${query}` : ""}`, { signal, cache: "no-store" });
   if (!response.ok) throw new Error("Catalog request failed");
   const data = await response.json();
   const { products, previousCursor, nextCursor } = data || {};
@@ -58,6 +58,15 @@ export async function fetchCatalog(query, signal) {
     throw new TypeError("Unexpected catalog response");
   }
   return data;
+}
+
+let pendingCategories;
+
+export function fetchShopCategories() {
+  pendingCategories ??= fetch("/api/shop/categories", { cache: "no-store" })
+    .then((response) => response.ok ? response.json() : [])
+    .finally(() => { pendingCategories = undefined; });
+  return pendingCategories;
 }
 
 export function formatCatalogPrice(value, currency = "USD") {

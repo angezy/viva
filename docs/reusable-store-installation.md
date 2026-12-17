@@ -37,6 +37,7 @@ The permission catalog is stored in `Security.Permissions` and role mappings in 
 | `/dashboard/tikects` and descendants | `tickets.read` | Allowed |
 | `/dashboard/user` and descendants | `users.read` | Allowed; customer/staff mutations are owner-only |
 | `/dashboard/Overview` | `analytics.read` | 403 access-denied state |
+| `/dashboard/notifications` | `dashboard.view` with event-level permission checks | Order, shipping, and ticket alerts in the operator's permission scope |
 | `/dashboard/products` | `products.read` | 403 access-denied state |
 | `/dashboard/finance` | `finance.read` | 403 access-denied state |
 | `/dashboard/suppliers` | `suppliers.read` | 403 access-denied state |
@@ -65,7 +66,8 @@ Owner sees the full menu. Admin sees only Dashboard, Orders, Users, and Support 
 | `/api/cj/*` | `integrations.manage` |
 | `/api/dashboard/integrations*` | `integrations.manage` |
 | `/api/dashboard/settings*` | `settings.manage` |
-| `/api/dashboard/profile`, `/api/dashboard/notifications*` | `profile.read` or `notifications.manage` (owner only) |
+| `/api/dashboard/profile` | `profile.read` (owner only) |
+| `/api/dashboard/notifications*` | `dashboard.view` with event-level feed and mutation scope. Owner controls manual publication and store rules. |
 | `GET /api/dashboard/stats` | `analytics.read` (owner only) |
 | `/api/dashboard/checkouts/:id/refund-inventory` | `refunds.manage` |
 | `/api/admin/reviews*` | `reviews.manage` |

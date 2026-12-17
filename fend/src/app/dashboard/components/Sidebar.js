@@ -21,11 +21,13 @@ import CampaignOutlinedIcon from '@mui/icons-material/CampaignOutlined'
 import LoyaltyOutlinedIcon from '@mui/icons-material/LoyaltyOutlined'
 import RateReviewOutlinedIcon from '@mui/icons-material/RateReviewOutlined'
 import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined'
+import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined'
 import styles from './sidebar.module.css'
 
 const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: SpaceDashboardOutlinedIcon, permission: 'dashboard.view' },
   { label: 'Overview', href: '/dashboard/Overview', icon: PersonOutlineIcon, permission: 'analytics.read' },
+  { label: 'Notifications', href: '/dashboard/notifications', icon: NotificationsNoneOutlinedIcon, permission: 'dashboard.view' },
   { label: 'Page Editor', href: '/dashboard/pageEditor', icon: TextSnippetOutlinedIcon, permission: 'content.manage' },
   { label: 'Reviews', href: '/dashboard/reviews', icon: RateReviewOutlinedIcon, permission: 'reviews.manage' },
   { label: 'Products', href: '/dashboard/products', icon: Inventory2OutlinedIcon, permission: 'products.read' },

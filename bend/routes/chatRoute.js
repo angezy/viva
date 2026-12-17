@@ -423,7 +423,8 @@ router.post("/api/chat/handoff", async (req, res) => {
         .input("TelegramMessageId", sql.BigInt, Number(telegramMessage.message_id))
         .query("UPDATE dbo.chat_messages SET telegram_message_id = @TelegramMessageId WHERE message_id = @MessageId");
     }
-    await recordDashboardNotification({
+    void recordDashboardNotification({
+      eventType: "customer.new_message",
       title: "Live chat handoff",
       message: "A customer requested a support specialist. The conversation is available in Telegram.",
       eventKey: `chat-handoff:${conversationId}`,

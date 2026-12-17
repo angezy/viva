@@ -13,6 +13,7 @@ const nextConfig = {
       { source: "/dashboard/:path*", headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }] },
       { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }] },
       { source: "/checkout/:path*", headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }] },
+      { source: "/images/:section(home|shop)/:asset(hero-[a-f0-9]{16}(?:-[0-9]{3,4})?\\.(?:jpg|png|avif|webp))", headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }] },
     ];
   },
   turbopack: {

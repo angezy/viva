@@ -43,6 +43,7 @@ Thumbs.db
 public/uploads/*
 !public/uploads/.gitkeep
 bend/private_uploads/
+bend/catalog-image-storage/
 
 # Temporary files
 .tmp/

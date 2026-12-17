@@ -54,6 +54,12 @@ export async function proxyRequest(request, upstreamPath) {
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
   const path = upstreamPath.join("/");
+  if (path.startsWith("uploads/catalog-images/") || path.startsWith("api/uploads/catalog-images/")) {
+    for (const name of ["if-none-match", "if-modified-since"]) {
+      const value = request.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+  }
   const isCatalogGet = method === "GET" && ["api/shop", "api/shop/catalog", "api/shop/categories"].includes(path);
   const deadline = isCatalogGet ? AbortSignal.timeout(CATALOG_GET_TIMEOUT_MS) : undefined;
 

@@ -39,21 +39,18 @@ const FALLBACK = {
   ],
 };
 
-export default function BlogSection({ initialContent = null, onEdit = {} }) {
-  const [content, setContent] = useState(initialContent);
+export default function BlogSection({ initialContent = null, onEdit = {}, belowFold = false }) {
+  const [content, setContent] = useState(null);
 
   useEffect(() => {
-    if (initialContent) {
-      queueMicrotask(() => setContent(initialContent));
-      return;
-    }
+    if (initialContent) return;
     fetch("/api/dashboard/blog")
       .then((res) => (res.ok ? res.json() : Promise.reject()))
       .then((data) => setContent(data))
       .catch(() => setContent(FALLBACK));
   }, [initialContent]);
 
-  const data = content || FALLBACK;
+  const data = initialContent || content || FALLBACK;
   const posts = Array.isArray(data.posts) && data.posts.length ? data.posts : FALLBACK.posts;
   const hero = data.hero || FALLBACK.hero;
 
@@ -103,6 +100,8 @@ export default function BlogSection({ initialContent = null, onEdit = {} }) {
           <Box
             component="img"
             src={hero.image}
+            loading={belowFold ? "lazy" : undefined}
+            decoding={belowFold ? "async" : undefined}
             alt={hero.alt || hero.title}
             sx={{ width: "100%", height: "100%", objectFit: "cover" }}
           />
@@ -165,7 +164,7 @@ export default function BlogSection({ initialContent = null, onEdit = {} }) {
                       sx={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "stretch", color: "var(--color-text-primary)" }}
                     >
                       {post.image && (
-                        <CardMedia component="img" height="180" image={post.image} alt={post.alt || post.title} sx={{ objectFit: "cover" }} />
+                        <CardMedia component="img" height="180" image={post.image} alt={post.alt || post.title} loading="lazy" decoding="async" sx={{ objectFit: "cover" }} />
                       )}
                       <CardContent sx={{ flexGrow: 1, display: "flex", flexDirection: "column", gap: 1.5 }}>
                         <Stack direction="row" spacing={1} alignItems="center">

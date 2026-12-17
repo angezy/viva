@@ -1,0 +1,15 @@
+{
+  "source": "https://images.unsplash.com/photo-1498050108023-c5249f4df085?auto=format&fit=crop&w=1400&q=80",
+  "base": "/images/shop/hero-181383df403c32da",
+  "path": "/images/shop/hero-181383df403c32da.jpg",
+  "width": 1400,
+  "height": 932,
+  "widths": [
+    320,
+    480,
+    640,
+    800,
+    1200,
+    1400
+  ]
+}

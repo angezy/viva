@@ -35,6 +35,7 @@ export default function WelcomeOfferPopup() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
+    if (settings.welcomePopupEnabled === false) return;
     let active = true;
 
     const showForFirstVisit = async () => {
@@ -47,21 +48,19 @@ export default function WelcomeOfferPopup() {
       const [sessionResult] = await Promise.allSettled([fetchSession()]);
       if (!active) return;
 
-      const nextSettings = settings;
       const session = sessionResult.status === "fulfilled" ? sessionResult.value : null;
 
-      if (nextSettings.welcomePopupEnabled === false || session?.user) return;
+      if (session?.user) return;
 
       markOfferSeen();
       setOpen(true);
     };
 
-    const timer = window.setTimeout(showForFirstVisit, 30000);
+    void showForFirstVisit();
     return () => {
       active = false;
-      window.clearTimeout(timer);
     };
-  }, [settings]);
+  }, [settings.welcomePopupEnabled]);
 
   const close = () => setOpen(false);
 
@@ -81,7 +80,7 @@ export default function WelcomeOfferPopup() {
       open={open}
       onClose={close}
       TransitionComponent={Fade}
-      transitionDuration={{ enter: 850, exit: 450 }}
+      transitionDuration={{ enter: 160, exit: 120 }}
       sx={{ zIndex: 1500 }}
       aria-labelledby="welcome-offer-title"
       aria-describedby="welcome-offer-description"
