@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Alert, Box, Button, Card, CardContent, Stack, Typography } from "@mui/material";
 import CheckoutLayout, { CheckoutAuthPrompt, CheckoutLoading } from "./components/CheckoutLayout";
-import { readCheckoutState } from "./components/checkoutState";
+import { readCheckoutState, shippingLabel } from "./components/checkoutState";
 import { useCheckoutData } from "./components/useCheckoutData";
 
 function shippingText(shipping) {
@@ -22,13 +22,12 @@ export default function CheckoutPage() {
   }, [user]);
 
   if (loading) return <CheckoutLoading />;
+  if (!user) return <CheckoutAuthPrompt error={error} returnPath="/checkout" />;
 
   return (
     <CheckoutLayout currentStep="overview" items={items} subtotal={subtotal} discount={discount} couponCode={couponCode} shippingMethod={checkout.shipping}>
       {error && <Alert severity="error" sx={{ mb: 3 }}>{error}</Alert>}
-      {!user ? (
-        <CheckoutAuthPrompt />
-      ) : !items.length ? (
+      {!items.length ? (
         <Card sx={{ bgcolor: "#ffffff", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 3 }}>
           <CardContent>
             <Typography variant="h5" sx={{ fontWeight: 900, mb: 1 }}>Your cart is empty</Typography>
@@ -58,7 +57,7 @@ export default function CheckoutPage() {
                   <Typography variant="h6" sx={{ fontWeight: 800, mb: 1 }}>Shipping address</Typography>
                   <Typography>{checkout.shipping.fullName || "Address not added"}</Typography>
                   <Typography color="var(--color-text-secondary)">{shippingText(checkout.shipping) || "Choose a shipping address"}</Typography>
-                  <Typography color="var(--color-primary)" sx={{ mt: 1 }}>{checkout.shipping.label || checkout.shipping.logisticName || "Shipping service not selected"}</Typography>
+                  <Typography color="var(--color-primary)" sx={{ mt: 1 }}>{checkout.shipping.method || checkout.shipping.logisticName ? shippingLabel(checkout.shipping) : "Shipping service not selected"}</Typography>
                 </Box>
                 <Button component={Link} href="/checkout/shipping" variant="outlined" sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 999 }}>Edit</Button>
               </Stack>

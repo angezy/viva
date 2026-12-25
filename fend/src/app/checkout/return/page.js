@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Alert, Box, Button, Card, CardContent, Container, Stack, Typography } from "@mui/material";
 import { confirmPayment, createOrder } from "../../lib/apiClient";
+import { signInHref } from "../../lib/signInReturnPath";
 import { clearCheckoutState, readCheckoutState, shippingCost } from "../components/checkoutState";
 
 export default function CheckoutReturnPage() {
@@ -49,6 +50,10 @@ export default function CheckoutReturnPage() {
         clearCheckoutState();
         router.replace(`/checkout/success/${encodeURIComponent(orderId)}`);
       } catch (finalizeError) {
+        if (finalizeError.message === "unauthorized") {
+          router.replace(signInHref(window.location.pathname + window.location.search));
+          return;
+        }
         setStatus("failed");
         setError(finalizeError.message || "We could not verify the payment and create your order.");
       }

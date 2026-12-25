@@ -15,7 +15,10 @@ const root = path.resolve(process.env.CATALOG_IMAGE_STORAGE_DIR || path.join(__d
 const uploads = path.join(__dirname, "..", "public", "uploads");
 const publicDir = path.join(root, "variants");
 const publicPath = "/uploads/catalog-images";
+const originalPath = `${publicPath}/source`;
 const variantFile = /^v1-[a-f0-9]{64}-[1-9]\d{0,3}\.(avif|webp)$/;
+const sourceKey = /^[a-f0-9]{64}$/;
+const imageTypes = { jpeg: "image/jpeg", png: "image/png", webp: "image/webp", heif: "image/heif", gif: "image/gif", tiff: "image/tiff" };
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -92,12 +95,17 @@ async function imageBytes(source) {
 async function downloadCatalogImage(value) {
   const source = imageSource(value);
   if (!source?.url) throw new Error("Catalog image host is not approved");
+  return (await readValidatedImage(source)).bytes;
+}
+
+async function readValidatedImage(source) {
   const bytes = await imageBytes(source);
   const metadata = await require("sharp")(bytes, { limitInputPixels: MAX_PIXELS }).metadata();
-  if (metadata.width * metadata.height > MAX_PIXELS || !["jpeg", "png", "webp", "heif", "gif", "tiff"].includes(metadata.format)) {
+  const contentType = metadata.format === "heif" && metadata.compression === "av1" ? "image/avif" : imageTypes[metadata.format];
+  if (!contentType || !metadata.width || !metadata.height || metadata.width * metadata.height > MAX_PIXELS) {
     throw new Error("Unsupported catalog image");
   }
-  return bytes;
+  return { bytes, contentType };
 }
 
 async function convert(source, sourceId) {
@@ -226,9 +234,49 @@ async function findCatalogImage(value) {
   }
 }
 
-async function findCatalogImages(values) {
-  const pairs = await Promise.all([...new Set(values)].slice(0, 128).map(async (value) => [value, await findCatalogImage(value)]));
-  return Object.fromEntries(pairs.filter(([, asset]) => asset));
+async function storefrontImage(value, asset) {
+  if (!value || !/(?:cjdropshipping|cjpacket)\.[a-z]+|\/uploads\/cj-/i.test(value)) return value;
+  if (asset) return `${asset.base}-${asset.widths.at(-1)}.webp`;
+
+  const source = imageSource(value);
+  if (!source) return null;
+  const id = sourceId(source);
+  const directory = path.join(root, "references");
+  try {
+    if (!await readManifest("references", id)) {
+      await fs.mkdir(directory, { recursive: true });
+      await writeAtomic(directory, `${id}.json`, JSON.stringify({ source: source.key }));
+    }
+    return `${originalPath}/${id}`;
+  } catch (error) {
+    console.warn("Unable to register catalog image fallback:", error.code || error.name);
+    return null;
+  }
 }
 
-module.exports = { downloadCatalogImage, enqueueCatalogImages, findCatalogImage, findCatalogImages, imageSource, optimizeCatalogImage, publicDir, publicPath, startCatalogImageWorker, variantFile };
+async function findStorefrontImage(value) {
+  return storefrontImage(value, await findCatalogImage(value));
+}
+
+const originalReads = new Map();
+
+async function readRegisteredOriginal(id) {
+  const reference = await readManifest("references", id);
+  const source = imageSource(reference?.source);
+  if (!source || sourceId(source) !== id) return null;
+  const image = await readValidatedImage(source);
+  await enqueueCatalogImages([source.key]).catch((error) => {
+    console.warn("Unable to queue storefront catalog image:", error.code || error.name);
+  });
+  return image;
+}
+
+async function readStorefrontOriginal(id) {
+  if (!sourceKey.test(id)) return null;
+  if (originalReads.has(id)) return originalReads.get(id);
+  const read = readRegisteredOriginal(id).finally(() => originalReads.delete(id));
+  originalReads.set(id, read);
+  return read;
+}
+
+module.exports = { downloadCatalogImage, enqueueCatalogImages, findCatalogImage, findStorefrontImage, imageSource, optimizeCatalogImage, originalPath, publicDir, publicPath, readStorefrontOriginal, startCatalogImageWorker, storefrontImage, variantFile };

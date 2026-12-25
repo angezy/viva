@@ -164,9 +164,10 @@ async function cleanupRequestUploads(req) {
   await Promise.all(requestUploadFiles(req).map((file) => fs.promises.unlink(file.path).catch(() => {})));
 }
 const { getPool } = require("../utils/dbConnection");
-const { createStorefrontCategoriesHandler, createStorefrontProductHandler, findLegacyProductId, legacyProductSlug, publicStorefrontProduct } = require("../utils/storefrontProduct");
+const { createStorefrontCategoriesHandler, createStorefrontProductHandler, findLegacyProductId, legacyProductSlug, matchesStorefrontProductSlug, publicStorefrontProduct, storefrontProductSlug } = require("../utils/storefrontProduct");
 const { cacheCatalogMetadata, createStorefrontCatalogHandler, readStorefrontCatalogRows } = require("../utils/storefrontCatalog");
-const { downloadCatalogImage, enqueueCatalogImages, findCatalogImage, findCatalogImages } = require("../utils/catalogImages");
+const { downloadCatalogImage, enqueueCatalogImages, findCatalogImage, findStorefrontImage, storefrontImage } = require("../utils/catalogImages");
+const { hideSupplierBranding, isSupplierSku, isSupplierCatalogProduct, customerVariantName, customerShippingServiceId, customerShippingServiceLabel, matchesShippingService, publicShippingOption } = require("../utils/customerFacingText");
 const { findSelectedCartVariant, parseVariantEdits, variantIdKey } = require("../utils/catalogVariants");
 // Mount additional routers
 try {
@@ -199,11 +200,11 @@ const requireIntegrationsManage = requirePermission("integrations.manage", "user
 const requireProductsRead = requirePermission("products.read", "user");
 const requireProductsManage = requirePermission("products.manage", "user");
 
-async function requireCheckoutIdentity(req, res, next) {
+async function requireCartIdentity(req, res, next) {
   const authenticated = await authenticateRequest(req, "customer");
   if (authenticated) {
     req.user = { id: authenticated.decoded.sub, email: authenticated.decoded.email, role: "customer", jti: authenticated.decoded.jti };
-    req.checkoutUserId = String(authenticated.decoded.sub);
+    req.cartOwnerKey = String(authenticated.decoded.sub);
     return next();
   }
 
@@ -212,7 +213,7 @@ async function requireCheckoutIdentity(req, res, next) {
     guestId = `guest-${crypto.randomUUID()}`;
     res.cookie(GUEST_COOKIE_NAME, guestId, guestCookieOptions());
   }
-  req.checkoutUserId = guestId;
+  req.cartOwnerKey = guestId;
   next();
 }
 
@@ -1255,14 +1256,19 @@ async function loadSavedProductsForUser(pool, userId) {
   const rows = normalizeResult(result);
   const productMap = await loadProductsByIds(pool, rows.map((row) => row.ProductId));
 
-  return rows
+  const items = rows
     .map((row) => {
       const productId = Number(row.ProductId);
       const product = productMap.get(productId);
       if (!product) return null;
-      return { ...product, savedAt: row.SavedAt || row.savedAt || null };
+      return { product, savedAt: row.SavedAt || row.savedAt || null };
     })
     .filter(Boolean);
+  return Promise.all(items.map(async ({ product, savedAt }) => ({
+    ...publicStorefrontProduct(product),
+    img: await findStorefrontImage(product.img),
+    savedAt,
+  })));
 }
 
 function normalizeProductInput(body = {}) {
@@ -1617,10 +1623,37 @@ function withoutItemCost(item) {
   return publicItem;
 }
 
-function publicOrder(order) {
+async function publicCartItem(item) {
+  if (!item || typeof item !== "object") return item;
+  const { buyPrice: _buyPrice, unitCost: _unitCost, unitProfit: _unitProfit, sku, allowPublicSku, ...publicItem } = item;
+  const showSku = allowPublicSku && !isSupplierSku(sku);
+  return {
+    ...publicItem,
+    ...(showSku && sku ? { sku } : {}),
+    title: hideSupplierBranding(item.title, `${configuredStoreName()} product`),
+    ...(item.title ? { slug: storefrontProductSlug(item.title, item.productId) } : {}),
+    ...(item.brand ? { brand: hideSupplierBranding(item.brand, configuredStoreName()) } : {}),
+    ...(item.variantName ? {
+      variantName: customerVariantName(item.variantName, sku, !showSku, "Selected option"),
+    } : {}),
+    image: await findStorefrontImage(item.image),
+  };
+}
+
+async function publicOrder(order) {
+  const shipping = order.shippingAddress;
   return {
     ...order,
-    items: order.items.map(withoutItemCost),
+    carrier: hideSupplierBranding(order.carrier, null),
+    currentLocation: hideSupplierBranding(order.currentLocation, null),
+    items: await Promise.all(order.items.map(publicCartItem)),
+    ...(shipping ? { shippingAddress: {
+      ...shipping,
+      shippingMethod: customerShippingServiceId(shipping.shippingMethod),
+      logisticName: customerShippingServiceId(shipping.logisticName),
+      shippingLabel: customerShippingServiceLabel(shipping.shippingLabel || shipping.shippingMethod),
+      shippingWindow: hideSupplierBranding(shipping.shippingWindow),
+    } } : {}),
   };
 }
 
@@ -1659,7 +1692,7 @@ function buildDefaultTracking(order) {
     status: step.status,
     title: step.title,
     description: step.description,
-    location: index >= 2 ? (order.currentLocation || "Delivery network") : `${configuredStoreName()} fulfillment center`,
+    location: index >= 2 ? hideSupplierBranding(order.currentLocation, "Delivery network") : `${configuredStoreName()} fulfillment center`,
     eventAt: addOrderDays(order.placedAt, index),
   })).reverse();
 
@@ -1667,10 +1700,10 @@ function buildDefaultTracking(order) {
     progressIndex,
     steps: orderTrackingSteps.map((step, index) => ({ ...step, state: index < progressIndex ? "complete" : index === progressIndex ? "current" : "upcoming" })),
     events,
-    carrier: order.carrier || null,
+    carrier: hideSupplierBranding(order.carrier, null),
     trackingNumber: order.trackingNumber || null,
     estimatedDelivery,
-    currentLocation: order.currentLocation || (progressIndex >= 2 ? "Delivery network" : "Fulfillment center"),
+    currentLocation: hideSupplierBranding(order.currentLocation, progressIndex >= 2 ? "Delivery network" : "Fulfillment center"),
   };
 }
 
@@ -1880,10 +1913,10 @@ async function loadOrderTracking(pool, userId, order) {
         ORDER BY EventAt DESC;
       `);
     const events = normalizeResult(result).map((row) => ({
-      status: row.Status ?? row.status ?? "",
-      title: row.Title ?? row.title ?? row.Status ?? row.status ?? "Order update",
-      description: row.Description ?? row.description ?? "Your order has been updated.",
-      location: row.Location ?? row.location ?? null,
+      status: hideSupplierBranding(row.Status ?? row.status),
+      title: hideSupplierBranding(row.Title ?? row.title ?? row.Status ?? row.status, "Order update"),
+      description: hideSupplierBranding(row.Description ?? row.description, "Your order has been updated."),
+      location: hideSupplierBranding(row.Location ?? row.location, null),
       eventAt: row.EventAt ?? row.eventAt ?? null,
     }));
     return { ...fallback, events: events.length ? events : fallback.events };
@@ -1984,7 +2017,8 @@ function buildStripeCheckoutBody({ checkoutId, checkoutExpiresAt, userId, cart, 
     remainingDiscountCents = Math.max(0, remainingDiscountCents - lineDiscount);
     const discountedLineTotal = Math.max(0, originalLineTotal - lineDiscount);
     body.set(`line_items[${index}][price_data][currency]`, currency.toLowerCase());
-    body.set(`line_items[${index}][price_data][product_data][name]`, `${String(item.title || `${configuredStoreName()} product`).slice(0, 225)}${quantity > 1 ? ` (x${quantity})` : ""}`);
+    const title = hideSupplierBranding(item.title, `${configuredStoreName()} product`).slice(0, 225);
+    body.set(`line_items[${index}][price_data][product_data][name]`, `${title}${quantity > 1 ? ` (x${quantity})` : ""}`);
     // Use one line per cart item so the server can preserve the exact cent-level
     // discount while still showing the requested quantity in Stripe Checkout.
     body.set(`line_items[${index}][price_data][unit_amount]`, String(discountedLineTotal));
@@ -2315,14 +2349,6 @@ async function upsertCjFulfillment(pool, userId, orderId, values = {}) {
   return true;
 }
 
-function hideSupplierBranding(value, fallback = "") {
-  const cleaned = String(value ?? "")
-    .replace(/\bcj\s*dropshipping\b/gi, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-  return cleaned || fallback;
-}
-
 function cjOrderEvent(detail, stage) {
   const status = String(detail?.subStatus || detail?.orderStatus || stage).trim();
   const carrier = hideSupplierBranding(detail?.trackingProvider || detail?.logisticName, "Shipping carrier");
@@ -2632,13 +2658,6 @@ function normalizeShippingServiceName(value) {
   return name && name.length <= 200 && !/[\u0000-\u001f\u007f]/.test(name) ? name : "";
 }
 
-function customerShippingServiceLabel(value) {
-  return String(value || "")
-    .replace(/\bcj\s*dropshipping\b/gi, "")
-    .replace(/\s{2,}/g, " ")
-    .trim() || "Shipping service";
-}
-
 async function loadCjFreightProducts(pool, cart) {
   if (!(await ensureCjImportsTable(pool))) throw new Error("Product shipping mappings are unavailable");
   const productIds = [...new Set((cart || []).map((item) => Number(item.productId)).filter(Number.isSafeInteger))];
@@ -2727,8 +2746,8 @@ function sendShippingQuoteError(res, context, error, fallbackMessage) {
 }
 
 function selectCjShippingOption(estimates, requestedName) {
-  const normalized = normalizeShippingServiceName(requestedName).toLowerCase();
-  return (estimates || []).find((option) => option.logisticName.toLowerCase() === normalized) || null;
+  const selection = normalizeShippingServiceName(requestedName);
+  return (estimates || []).find((option) => matchesShippingService(option.logisticName, selection)) || null;
 }
 
 function shippingDeliveryDays(windowValue) {
@@ -5354,17 +5373,21 @@ router.get("/api/session/validate", async (req, res) => {
   return res.json({ valid: true, user: { id: auth.decoded.sub, email: auth.decoded.email, role: auth.decoded.role, jti: auth.decoded.jti } });
 });
 
-router.get("/api/session", requireAuth, async (req, res) => {
+router.get("/api/session", async (req, res) => {
   try {
+    const auth = await authenticateRequest(req, "customer");
+    if (!auth) return res.json({ user: null });
+
+    const { sub: id, email, role } = auth.decoded;
     const pool = await getPool();
-    const profile = await loadUserProfile(pool, req.user.id, req.user.email);
+    const profile = await loadUserProfile(pool, id, email);
     res.json({
       user: {
-        id: req.user.id,
-        email: req.user.email,
-        role: req.user.role,
+        id,
+        email,
+        role,
         name: profile?.name || null,
-        username: profile?.username || req.user.email?.split("@")?.[0] || "member",
+        username: profile?.username || email?.split("@")?.[0] || "member",
         createdAt: profile?.createdAt || null,
         lastLogin: profile?.lastLogin || null,
       },
@@ -5702,39 +5725,37 @@ router.get("/api/orders", requireAuth, async (req, res) => {
   try {
     const pool = await getPool();
     const orders = await loadOrdersForUser(pool, String(req.user.id));
-    res.json({ orders: orders.map(publicOrder) });
+    res.json({ orders: await Promise.all(orders.map(publicOrder)) });
   } catch (err) {
     console.error("/api/orders error", err);
     res.status(500).json({ error: "Unable to load orders" });
   }
 });
 
-router.get("/api/orders/track/:orderId", requireCheckoutIdentity, async (req, res) => {
+router.get("/api/orders/track/:orderId", requireCartIdentity, async (req, res) => {
   try {
     const pool = await getPool();
-    const order = await loadOrderById(pool, req.checkoutUserId, req.params.orderId);
+    const order = await loadOrderById(pool, req.cartOwnerKey, req.params.orderId);
     if (!order) {
       return res.status(404).json({ error: "Order not found" });
     }
     let syncedOrder = order;
-    let sync = { provider: "cj", configured: cjTrackingConfigured(), checkedAt: new Date().toISOString() };
     try {
-      const result = await syncCjTrackingForOrder(pool, req.checkoutUserId, order);
+      const result = await syncCjTrackingForOrder(pool, req.cartOwnerKey, order);
       syncedOrder = result.order || order;
-      sync = result.sync || sync;
     } catch (error) {
       console.warn("CJ tracking sync failed", error?.name || "unknown_error");
     }
-    const tracking = await loadOrderTracking(pool, req.checkoutUserId, syncedOrder);
-    res.json({ order: { ...publicOrder(syncedOrder), tracking: { ...tracking, sync } } });
+    const tracking = await loadOrderTracking(pool, req.cartOwnerKey, syncedOrder);
+    res.json({ order: { ...await publicOrder(syncedOrder), tracking } });
   } catch (err) {
     console.error("/api/orders/track error", err);
     res.status(500).json({ error: "Unable to track order" });
   }
 });
 
-router.post("/api/payment/create", requireCheckoutIdentity, async (req, res) => {
-  const userId = req.checkoutUserId;
+router.post("/api/payment/create", requireAuth, async (req, res) => {
+  const userId = String(req.user.id);
   const provider = getPaymentProviderConfig();
   if (!provider.configured) {
     notifyStripeUnavailable("store.checkout_unavailable");
@@ -5785,7 +5806,7 @@ router.post("/api/payment/create", requireCheckoutIdentity, async (req, res) => 
     const estimates = await quoteCjShippingForCart(checkoutPool, cart, checkoutDetails.shipping);
     selectedShipping = selectCjShippingOption(estimates, requestedShippingMethod);
     if (!selectedShipping) {
-      return res.status(409).json({ error: "That shipping service is no longer available. Choose another option.", estimates });
+      return res.status(409).json({ error: "That shipping service is no longer available. Choose another option.", estimates: estimates.map(publicShippingOption) });
     }
   } catch (error) {
     return sendShippingQuoteError(res, "/api/payment/create shipping quote error", error,
@@ -5807,13 +5828,11 @@ router.post("/api/payment/create", requireCheckoutIdentity, async (req, res) => 
     },
   };
 
-  if (req.user?.id) {
-    try {
-      await saveCheckoutDetailsForCustomer(checkoutPool, req.user, checkoutDetails);
-    } catch (error) {
-      console.error("Unable to save customer checkout details", error);
-      return res.status(503).json({ error: "Unable to save your checkout details to your account. Please try again." });
-    }
+  try {
+    await saveCheckoutDetailsForCustomer(checkoutPool, req.user, checkoutDetails);
+  } catch (error) {
+    console.error("Unable to save customer checkout details", error);
+    return res.status(503).json({ error: "Unable to save your checkout details to your account. Please try again." });
   }
 
   let durableCheckout = null;
@@ -5888,7 +5907,7 @@ router.post("/api/payment/create", requireCheckoutIdentity, async (req, res) => 
       customerEmail: payment.customerEmail,
       status: "payment_created",
     });
-    return res.json({ ok: true, payment });
+    return res.json({ ok: true, payment: { ...payment, shippingMethod: customerShippingServiceId(payment.shippingMethod) } });
   } catch (error) {
     console.error("/api/payment/create error", error);
     if (durableCheckout?.id) await releaseDurableCheckout(checkoutPool, durableCheckout.id).catch((releaseError) => console.error("checkout reservation release failed", releaseError));
@@ -5898,8 +5917,8 @@ router.post("/api/payment/create", requireCheckoutIdentity, async (req, res) => 
   }
 });
 
-router.post("/api/payment/confirm", requireCheckoutIdentity, async (req, res) => {
-  const userId = req.checkoutUserId;
+router.post("/api/payment/confirm", requireAuth, async (req, res) => {
+  const userId = String(req.user.id);
   const paymentId = String(req.body?.paymentId || "");
   const provider = getPaymentProviderConfig();
   if (!provider.configured) {
@@ -5961,15 +5980,22 @@ router.post("/api/payment/confirm", requireCheckoutIdentity, async (req, res) =>
       customerEmail: payment.customerEmail,
       status: "payment_confirmed",
     });
-    return res.json({ ok: true, payment });
+    return res.json({
+      ok: true,
+      payment: {
+        ...payment,
+        shippingMethod: customerShippingServiceId(payment.shippingMethod),
+        cartSnapshot: await Promise.all(payment.cartSnapshot.map(publicCartItem)),
+      },
+    });
   } catch (error) {
     console.error("/api/payment/confirm error", error);
     return res.status(502).json({ error: "Unable to verify payment with the provider" });
   }
 });
 
-router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
-  const userId = req.checkoutUserId;
+router.post("/api/orders/create", requireAuth, async (req, res) => {
+  const userId = String(req.user.id);
   const paymentId = String(req.body?.paymentId || "");
   let checkoutPool;
   let durable;
@@ -5983,17 +6009,14 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
       if (!existingOrder) return res.status(409).json({ error: "Checkout already has an order" });
 
       let fulfilledOrder = existingOrder;
-      let fulfillment = { enabled: cjFulfillmentEnabled(), submitted: false };
       if (cjFulfillmentEnabled()) {
         try {
           const result = await submitCjOrderForFulfillment(checkoutPool, userId, existingOrder);
           fulfilledOrder = result.order;
-          fulfillment = result.fulfillment;
         } catch (error) {
           console.error("CJ fulfillment retry failed", cjSubmissionFailureMessage(error));
           await markCjFulfillmentFailed(checkoutPool, userId, existingOrder.id, error).catch(() => {});
           await notifyOwnerCjFailure(existingOrder, error, "CJ fulfillment retry");
-          fulfillment = { enabled: true, submitted: false };
         }
       }
       const existingAddress = existingOrder.shippingAddress || {};
@@ -6007,7 +6030,7 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
         orderId: existingOrder.id,
       }).catch((error) => console.warn("Unable to schedule order confirmation email:", error?.message || error));
       void runCustomerEmailAutomationOnce({ pool: checkoutPool }).catch((error) => console.warn("Unable to deliver order confirmation email:", error?.message || error));
-      return res.json({ ok: true, order: publicOrder(fulfilledOrder), fulfillment, idempotent: true });
+      return res.json({ ok: true, order: await publicOrder(fulfilledOrder), idempotent: true });
     }
     if (durable.payment_status !== "Paid") return res.status(402).json({ error: "Payment webhook confirmation is required before creating the order" });
     cart = JSON.parse(durable.cart_json);
@@ -6031,7 +6054,9 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
     shippingMethod: durable.shipping_method,
     customerEmail: durable.customer_email,
   };
-  if (req.body?.shippingMethod && req.body.shippingMethod !== payment.shippingMethod) {
+  if (req.body?.shippingMethod && !matchesShippingService(
+    payment.shippingMethod, normalizeShippingServiceName(req.body.shippingMethod)
+  )) {
     return res.status(409).json({ error: "Shipping method does not match the paid checkout" });
   }
 
@@ -6160,7 +6185,7 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
     payment.status = "consumed";
     await mutateCartState(pool, userId, (state) => ({ ...state, cart: [], coupon: null }));
     await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "completed" });
-    res.json({ ok: true, order: publicOrder(fulfilledOrder), fulfillment });
+    res.json({ ok: true, order: await publicOrder(fulfilledOrder) });
   } catch (err) {
     console.error("/api/orders/create error", err);
     await releaseDurableOrderClaim(checkoutPool, durable.id).catch(() => {});
@@ -6169,7 +6194,7 @@ router.post("/api/orders/create", requireCheckoutIdentity, async (req, res) => {
   }
 });
 
-router.post("/api/orders/checkout", requireCheckoutIdentity, async (req, res) => {
+router.post("/api/orders/checkout", async (_req, res) => {
   return res.status(410).json({ error: "Legacy checkout is disabled. Use the secure /checkout/payment flow." });
 });
 
@@ -6343,6 +6368,7 @@ async function hydrateCart(pool, cart) {
     const price = variant?.price ?? (hasVariant ? (Number(item.price) || 0) : (Number(product?.salePrice ?? product?.price ?? item.price) || 0));
     return {
       ...withoutItemCost(item),
+      allowPublicSku: Boolean(product && !isSupplierCatalogProduct(product)),
       title: product?.name ?? item.title ?? "Item",
       category: product?.category ?? item.category ?? "Collection",
       brand: product?.brand ?? item.brand ?? configuredStoreName(),
@@ -6370,28 +6396,37 @@ function summarizeCart(items, coupon = null) {
   return { items, subtotal, coupon, discount, total: Math.max(0, subtotal - discount) };
 }
 
-router.get("/api/cart", requireCheckoutIdentity, async (req, res) => {
+async function publicCartSummary(items, coupon = null) {
+  return summarizeCart(await Promise.all(items.map(publicCartItem)), coupon);
+}
+
+router.get("/api/cart", requireCartIdentity, async (req, res) => {
   try {
     const pool = await getPool();
-    let state = await loadCartState(pool, req.checkoutUserId);
+    let state = await loadCartState(pool, req.cartOwnerKey);
     const coupon = activeCartCoupon(state);
-    if (state.coupon && !coupon) state = await mutateCartState(pool, req.checkoutUserId, (current) => ({ ...current, coupon: null }));
+    if (state.coupon && !coupon) state = await mutateCartState(pool, req.cartOwnerKey, (current) => ({ ...current, coupon: null }));
     const items = await hydrateCart(pool, state.cart);
-    res.json(summarizeCart(items, coupon));
+    res.json(await publicCartSummary(items, coupon));
   } catch (err) {
     console.error("/api/cart GET error", err);
     res.status(500).json({ error: "Unable to load cart" });
   }
 });
 
-router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (req, res) => {
+router.post(["/api/cart", "/api/cart/items"], requireCartIdentity, async (req, res) => {
   const productId = Number(req.body?.productId);
   const qty = parseBoundedInteger(req.body?.quantity ?? 1, { min: 1, max: MAX_CART_QUANTITY });
+  const requestedSku = String(req.body?.sku || "").trim();
+  const requestedVariantId = requestedSku ? null : variantIdKey(req.body?.variantId);
 
   if (!Number.isInteger(productId) || productId < 1) {
     return res.status(400).json({ error: "Invalid product id" });
   }
   if (qty == null) return res.status(400).json({ error: `Quantity must be a whole number between 1 and ${MAX_CART_QUANTITY}` });
+  if (!requestedSku && req.body?.variantId != null && !requestedVariantId) {
+    return res.status(400).json({ error: "Invalid product option." });
+  }
 
   try {
     const pool = await getPool();
@@ -6410,11 +6445,14 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
       originalPrice: product.originalPrice,
       image: product.img || "",
     };
-    const requestedSku = String(req.body?.sku || "").trim();
-    if (requestedSku && product.canonicalProductId) {
+    if (requestedVariantId && !product.canonicalProductId) {
+      return res.status(409).json({ error: "This product option is no longer available." });
+    }
+    if ((requestedVariantId || requestedSku) && product.canonicalProductId) {
       const variantResult = await pool.request()
         .input("CanonicalProductId", sql.UniqueIdentifier, product.canonicalProductId)
         .input("SKU", sql.NVarChar(100), requestedSku)
+        .input("VariantId", sql.UniqueIdentifier, requestedVariantId)
         .query(`
           SELECT TOP 1 v.[Id] AS VariantId, v.[VariantName], v.[SKU],
                  v.[SellingPrice], v.[CostPrice], v.[AvailableQuantity],
@@ -6428,9 +6466,13 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
             ORDER BY [IsPrimary] DESC, [SortOrder], [CreatedAt]
           ) vi
           WHERE p.[Id] = @CanonicalProductId
-            AND v.[SKU] = @SKU AND v.[Status] = N'Active';
+            AND v.[Status] = N'Active'
+            AND ((@VariantId IS NOT NULL AND v.[Id] = @VariantId) OR (@VariantId IS NULL AND v.[SKU] = @SKU));
         `);
       const variant = normalizeResult(variantResult)[0];
+      if (requestedVariantId && !variant) {
+        return res.status(409).json({ error: "This product option is no longer available." });
+      }
       if (variant) {
         selected = {
           variantId: String(variant.VariantId),
@@ -6445,7 +6487,7 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
       }
     }
 
-    const state = await mutateCartState(pool, req.checkoutUserId, (current) => {
+    const state = await mutateCartState(pool, req.cartOwnerKey, (current) => {
       const cart = [...current.cart];
       const id = productId.toString();
       const existing = cart.find((item) => String(item.productId) === id && String(item.variantId || "") === String(selected.variantId || ""));
@@ -6488,7 +6530,7 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
     await queueCartInactivity({ pool, userId: req.user?.id, email: req.user?.email, name: req.user?.fullName, state })
       .catch((error) => console.warn("Unable to schedule cart reminder:", error?.message || error));
     const items = await hydrateCart(pool, state.cart);
-    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)) });
+    res.json({ ok: true, ...await publicCartSummary(items, activeCartCoupon(state)) });
   } catch (err) {
     if (err?.code === "CART_QUANTITY_LIMIT") return res.status(400).json({ error: err.message });
     console.error("/api/cart POST error", err);
@@ -6496,13 +6538,13 @@ router.post(["/api/cart", "/api/cart/items"], requireCheckoutIdentity, async (re
   }
 });
 
-router.put(["/api/cart/:productId", "/api/cart/items/:productId"], requireCheckoutIdentity, async (req, res) => {
+router.put(["/api/cart/:productId", "/api/cart/items/:productId"], requireCartIdentity, async (req, res) => {
   const id = req.params.productId;
   const qty = parseBoundedInteger(req.body?.quantity, { min: 0, max: MAX_CART_QUANTITY });
   if (qty == null) return res.status(400).json({ error: `Quantity must be a whole number between 0 and ${MAX_CART_QUANTITY}` });
   try {
     const pool = await getPool();
-    const state = await mutateCartState(pool, req.checkoutUserId, (current) => {
+    const state = await mutateCartState(pool, req.cartOwnerKey, (current) => {
       const cart = [...current.cart];
       const existing = cart.find((item) => String(item.productId) === String(id));
       if (!existing) {
@@ -6517,7 +6559,7 @@ router.put(["/api/cart/:productId", "/api/cart/items/:productId"], requireChecko
     await queueCartInactivity({ pool, userId: req.user?.id, email: req.user?.email, name: req.user?.fullName, state })
       .catch((error) => console.warn("Unable to schedule cart reminder:", error?.message || error));
     const items = await hydrateCart(pool, state.cart);
-    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)) });
+    res.json({ ok: true, ...await publicCartSummary(items, activeCartCoupon(state)) });
   } catch (err) {
     if (err?.code === "CART_ITEM_NOT_FOUND") return res.status(404).json({ error: err.message });
     console.error("/api/cart PUT error", err);
@@ -6525,41 +6567,41 @@ router.put(["/api/cart/:productId", "/api/cart/items/:productId"], requireChecko
   }
 });
 
-router.delete(["/api/cart/:productId", "/api/cart/items/:productId"], requireCheckoutIdentity, async (req, res) => {
+router.delete(["/api/cart/:productId", "/api/cart/items/:productId"], requireCartIdentity, async (req, res) => {
   const id = req.params.productId;
   try {
     const pool = await getPool();
-    const state = await mutateCartState(pool, req.checkoutUserId, (current) => ({ ...current, cart: current.cart.filter((item) => String(item.productId) !== String(id)) }));
+    const state = await mutateCartState(pool, req.cartOwnerKey, (current) => ({ ...current, cart: current.cart.filter((item) => String(item.productId) !== String(id)) }));
     await queueCartInactivity({ pool, userId: req.user?.id, email: req.user?.email, name: req.user?.fullName, state })
       .catch((error) => console.warn("Unable to schedule cart reminder:", error?.message || error));
     const items = await hydrateCart(pool, state.cart);
-    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)) });
+    res.json({ ok: true, ...await publicCartSummary(items, activeCartCoupon(state)) });
   } catch (err) {
     console.error("/api/cart DELETE error", err);
     res.status(500).json({ error: "Unable to remove item" });
   }
 });
 
-router.post("/api/cart/clear", requireCheckoutIdentity, async (req, res) => {
+router.post("/api/cart/clear", requireCartIdentity, async (req, res) => {
   try {
     const pool = await getPool();
-    const state = await mutateCartState(pool, req.checkoutUserId, (current) => ({ ...current, cart: [], coupon: null }));
+    const state = await mutateCartState(pool, req.cartOwnerKey, (current) => ({ ...current, cart: [], coupon: null }));
     await cancelQueuedJourneySteps(pool, { userId: req.user?.id, stepKeys: ["cart-reminder"], reason: "cart_cleared" })
       .catch((error) => console.warn("Unable to cancel cart reminder:", error?.message || error));
-    res.json({ ok: true, ...summarizeCart(state.cart, null) });
+    res.json({ ok: true, ...await publicCartSummary(state.cart, null) });
   } catch (error) {
     console.error("/api/cart/clear error", error);
     res.status(500).json({ error: "Unable to clear cart" });
   }
 });
 
-router.patch(["/api/cart/:productId", "/api/cart/items/:productId"], requireCheckoutIdentity, async (req, res) => {
+router.patch(["/api/cart/:productId", "/api/cart/items/:productId"], requireCartIdentity, async (req, res) => {
   const id = req.params.productId;
   const quantity = parseBoundedInteger(req.body?.quantity, { min: 0, max: MAX_CART_QUANTITY });
   if (quantity == null) return res.status(400).json({ error: `Quantity must be a whole number between 0 and ${MAX_CART_QUANTITY}` });
   try {
     const pool = await getPool();
-    const state = await mutateCartState(pool, req.checkoutUserId, (current) => {
+    const state = await mutateCartState(pool, req.cartOwnerKey, (current) => {
       const cart = [...current.cart];
       const existing = cart.find((item) => String(item.productId) === String(id));
       if (!existing) {
@@ -6572,7 +6614,7 @@ router.patch(["/api/cart/:productId", "/api/cart/items/:productId"], requireChec
     await queueCartInactivity({ pool, userId: req.user?.id, email: req.user?.email, name: req.user?.fullName, state })
       .catch((error) => console.warn("Unable to schedule cart reminder:", error?.message || error));
     const items = await hydrateCart(pool, state.cart);
-    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)) });
+    res.json({ ok: true, ...await publicCartSummary(items, activeCartCoupon(state)) });
   } catch (error) {
     if (error?.code === "CART_ITEM_NOT_FOUND") return res.status(404).json({ error: error.message });
     console.error("/api/cart PATCH error", error);
@@ -6584,22 +6626,22 @@ function roundCurrency(value) {
   return Number((Math.max(0, Number(value) || 0)).toFixed(2));
 }
 
-router.post(["/api/cart/apply-coupon", "/api/cart/coupon"], requireCheckoutIdentity, async (req, res) => {
+router.post(["/api/cart/apply-coupon", "/api/cart/coupon"], requireCartIdentity, async (req, res) => {
   const code = normalizeCouponCode(req.body?.code);
   if (!code) return res.status(400).json({ error: "Enter a promo code" });
   try {
     const pool = await getPool();
-    const current = await loadCartState(pool, req.checkoutUserId);
+    const current = await loadCartState(pool, req.cartOwnerKey);
     const items = await hydrateCart(pool, current.cart);
     const subtotal = summarizeCart(items).subtotal;
     const coupon = await findCouponByCode(pool, code);
     if (!coupon) return res.status(400).json({ error: "That promo code is not valid" });
     if (!couponIsUsable(coupon)) {
-      await mutateCartState(pool, req.checkoutUserId, (state) => ({ ...state, coupon: null }));
+      await mutateCartState(pool, req.cartOwnerKey, (state) => ({ ...state, coupon: null }));
       return res.status(400).json({ error: coupon.status === "Expired" ? "That promo code has expired" : "That promo code is inactive" });
     }
-    if (await hasCouponBeenRedeemed(pool, coupon, { userId: req.checkoutUserId, customerEmail: req.user?.email })) {
-      await mutateCartState(pool, req.checkoutUserId, (state) => ({ ...state, coupon: null }));
+    if (await hasCouponBeenRedeemed(pool, coupon, { userId: req.cartOwnerKey, customerEmail: req.user?.email })) {
+      await mutateCartState(pool, req.cartOwnerKey, (state) => ({ ...state, coupon: null }));
       return res.status(400).json({ error: "That promo code has already been used by this customer" });
     }
     const persistedCoupon = {
@@ -6607,7 +6649,7 @@ router.post(["/api/cart/apply-coupon", "/api/cart/coupon"], requireCheckoutIdent
       discountPercent: coupon.discountPercent,
       expiresAt: coupon.expiresAt,
     };
-    await mutateCartState(pool, req.checkoutUserId, (state) => ({ ...state, coupon: persistedCoupon }));
+    await mutateCartState(pool, req.cartOwnerKey, (state) => ({ ...state, coupon: persistedCoupon }));
     const discount = calculateCouponDiscount(subtotal, persistedCoupon);
     res.json({
       ok: true,
@@ -6625,7 +6667,7 @@ router.post(["/api/cart/apply-coupon", "/api/cart/coupon"], requireCheckoutIdent
   }
 });
 
-router.post("/api/cart/shipping-estimate", requireCheckoutIdentity, async (req, res) => {
+router.post("/api/cart/shipping-estimate", requireCartIdentity, async (req, res) => {
   const country = String(req.body?.country || "").trim().toUpperCase();
   const postalCode = String(req.body?.postalCode || "").trim();
   if (!country) return res.status(400).json({ error: "Choose a delivery country" });
@@ -6647,25 +6689,28 @@ router.post("/api/cart/shipping-estimate", requireCheckoutIdentity, async (req, 
         quantity: parseBoundedInteger(req.body?.quantity, { min: 1, max: MAX_CART_QUANTITY }) || 1,
       }];
     } else {
-      const cartState = await loadCartState(pool, req.checkoutUserId);
+      const cartState = await loadCartState(pool, req.cartOwnerKey);
       if (!cartState.cart.length) return res.status(400).json({ error: "Cart is empty" });
       quoteItems = cartState.cart;
     }
     const estimates = await quoteCjShippingForCart(pool, quoteItems, { country, postalCode });
     const requested = normalizeShippingServiceName(req.body?.method || req.body?.logisticName);
     const selected = selectCjShippingOption(estimates, requested) || estimates[0];
-    res.json({ ok: true, scope: requestedProductId == null ? "cart" : "product", country, postalCode, estimates, selected });
+    res.json({
+      ok: true, scope: requestedProductId == null ? "cart" : "product", country, postalCode,
+      estimates: estimates.map(publicShippingOption), selected: publicShippingOption(selected),
+    });
   } catch (error) {
     return sendShippingQuoteError(res, "/api/cart/shipping-estimate error", error,
       "Unable to calculate shipping for this cart and destination");
   }
 });
 
-router.post("/api/cart/save-item", requireCheckoutIdentity, async (req, res) => {
+router.post("/api/cart/save-item", requireCartIdentity, async (req, res) => {
   const productId = String(req.body?.productId || "");
   try {
     const pool = await getPool();
-    const current = await loadCartState(pool, req.checkoutUserId);
+    const current = await loadCartState(pool, req.cartOwnerKey);
     const item = current.cart.find((entry) => String(entry.productId) === productId);
     if (!item) return res.status(404).json({ error: "Item not found" });
     let savedItems;
@@ -6675,13 +6720,13 @@ router.post("/api/cart/save-item", requireCheckoutIdentity, async (req, res) => 
     } else {
       savedItems = [...current.savedGuest.filter((entry) => String(entry.productId) !== productId), { ...item, savedAt: new Date().toISOString() }];
     }
-    const state = await mutateCartState(pool, req.checkoutUserId, (value) => ({
+    const state = await mutateCartState(pool, req.cartOwnerKey, (value) => ({
       ...value,
       cart: value.cart.filter((entry) => String(entry.productId) !== productId),
       savedGuest: req.user ? value.savedGuest : savedItems,
     }));
     const items = await hydrateCart(pool, state.cart);
-    res.json({ ok: true, ...summarizeCart(items, activeCartCoupon(state)), savedItems: savedItems.map(withoutItemCost) });
+    res.json({ ok: true, ...await publicCartSummary(items, activeCartCoupon(state)), savedItems });
   } catch (err) {
     console.error("/api/cart/save-item error", err);
     res.status(500).json({ error: "Unable to save item" });
@@ -6738,15 +6783,16 @@ router.get("/api/most-chosen", async (req, res) => {
     const rows = normalizeResult(result);
 
     // Normalize field names for frontend compatibility
-    const mapped = rows.map(r => ({
+    const mapped = await Promise.all(rows.map(async (r) => ({
       id: r.PID ?? r.pid ?? r.id,
-      title: r.Name ?? r.name ?? '',
-      description: r.Description ?? r.description ?? '',
+      title: hideSupplierBranding(r.Name ?? r.name, "Untitled product"),
+      slug: storefrontProductSlug(r.Name ?? r.name, r.PID ?? r.pid ?? r.id),
+      description: hideSupplierBranding(r.Description ?? r.description),
       // MostChosenProducts view aliases Img AS imageUrl, prefer that
-      imageUrl: r.imageUrl ?? r.Img ?? r.img ?? '',
+      imageUrl: await findStorefrontImage(r.imageUrl ?? r.Img ?? r.img ?? ''),
       price: r.Price ?? r.price ?? 0,
       chosenCount: r.ChosenCount ?? r.chosenCount ?? 0,
-    }));
+    })));
 
     res.json(mapped);
   } catch (err) {
@@ -7494,6 +7540,7 @@ router.post("/api/cj/import", requireIntegrationsManage, async (req, res) => {
       ...(product.images || []),
       ...(normalized.images || []),
       ...(normalized.variants || []).map(({ image }) => image),
+      ...(normalized.buyerReviews || []).flatMap(({ flagIconUrl, images }) => [flagIconUrl, ...(images || [])]),
       ...selectedVariants.map((variant) => variant?.image),
     ]).catch((error) => console.warn("Unable to queue imported catalog images:", error.code || error.name));
 
@@ -7893,17 +7940,15 @@ router.get("/api/home", async (req, res) => {
   }
 });
 
-function hydrateStorefrontProduct(row, { imagesMap, addressMap, pricingMap, cjContentMap, canonicalVariantsMap }) {
+function hydrateStorefrontProduct(row, { imagesMap, pricingMap, cjContentMap, canonicalVariantsMap }) {
   const numericRowId = Number(row.PID ?? row.id);
   const product = mapProductRow(row, pricingMap.get(numericRowId));
   const numericId = Number(row.PID ?? row.id ?? product.id);
   if (Number.isFinite(numericId)) {
     const cjContent = cjContentMap.get(numericId);
     product.images = [...new Set([...(imagesMap.get(numericId) || []), ...(cjContent?.images || [])])];
-    product.address = addressMap.get(numericId) || "";
     if (cjContent) {
       product.isCjProduct = true;
-      product.cjPid = cjContent.cjPid;
       product.buyerReviews = cjContent.buyerReviews;
       product.buyerReviewTotal = cjContent.buyerReviewTotal;
       const rawVariants = cjContent.variants || [];
@@ -7922,9 +7967,37 @@ function hydrateStorefrontProduct(row, { imagesMap, addressMap, pricingMap, cjCo
     }
   } else {
     product.images = [];
-    product.address = "";
   }
   return product;
+}
+
+async function applyStorefrontMedia(product, includeVariants = false) {
+  const metadata = new Map();
+  async function publish(source) {
+    const asset = await findCatalogImage(source);
+    const img = await storefrontImage(source, asset);
+    if (includeVariants && asset && img) metadata.set(img, asset);
+    return img;
+  }
+  const [img, images, variants, buyerReviews, relatedProducts] = await Promise.all([
+    publish(product.img),
+    Promise.all(product.images.map(publish)),
+    Promise.all(product.variants.map(async (variant) => ({ ...variant, image: await publish(variant.image) }))),
+    Promise.all(product.buyerReviews.map(async (review) => ({
+      ...review,
+      flagIconUrl: await findStorefrontImage(review.flagIconUrl),
+      images: (await Promise.all(review.images.map(findStorefrontImage))).filter(Boolean),
+    }))),
+    Promise.all(product.relatedProducts.map(async (card) => {
+      const img = await publish(card.img);
+      const imageVariants = metadata.get(img);
+      return { ...card, img, ...(imageVariants ? { imageVariants } : {}) };
+    })),
+  ]);
+  return {
+    ...product, img, images: images.filter(Boolean), variants, buyerReviews, relatedProducts,
+    ...(metadata.size ? { imageVariants: Object.fromEntries(metadata) } : {}),
+  };
 }
 
 async function loadRelatedStorefrontCards(pool, productId, slug) {
@@ -7947,10 +8020,10 @@ async function loadRelatedStorefrontCards(pool, productId, slug) {
     const slugs = new Set([slug]);
     return rows.flatMap((row) => {
       const { id, name, category: cardCategory, img, price, currency } = mapProductRow(row, pricing.get(Number(row.PID)));
-      const cardSlug = legacyProductSlug(name);
+      const cardSlug = storefrontProductSlug(name, id);
       if (!cardSlug || slugs.has(cardSlug)) return [];
       slugs.add(cardSlug);
-      return [{ id, name, slug: cardSlug, category: cardCategory, img, price, currency }];
+      return [{ id, name: hideSupplierBranding(name, "Untitled product"), slug: cardSlug, category: cardCategory, img, price, currency }];
     });
   } catch (error) {
     console.warn("Related storefront products unavailable:", error?.code || error?.name || "Error");
@@ -8004,7 +8077,12 @@ router.get("/api/shop/collection/:slug", async (req, res) => {
       const cj = cjContent.get(row.PID);
       const cover = imageMap.get(row.PID)?.find((image) => image.trim()) || cj?.images.find((image) => image.trim()) || img;
       const imageVariants = await findCatalogImage(cover);
-      return { id, name, category, brand, description: cj?.description || description, price, alt, img: cover, imageVariants };
+      const title = hideSupplierBranding(name, "Untitled product");
+      return {
+        id, name: title, slug: storefrontProductSlug(name, id), category, price, imageVariants,
+        brand: hideSupplierBranding(brand, "Generic"), alt: hideSupplierBranding(alt, title),
+        description: hideSupplierBranding(cj?.description || description), img: await storefrontImage(cover, imageVariants),
+      };
     }));
     return res.json(products);
   } catch (error) {
@@ -8047,24 +8125,15 @@ router.get("/api/shop/product/:slug", createStorefrontProductHandler(async (slug
     loadRelatedStorefrontCards(pool, productId, slug),
   ]);
   const row = normalizeResult(result)[0];
-  if (!row || legacyProductSlug(row.Name ?? row.name) !== slug) throw new Error("Catalog product changed during lookup");
+  if (!row || !matchesStorefrontProductSlug(row.Name ?? row.name, productId, slug)) throw new Error("Catalog product changed during lookup");
   const category = row.Category ?? row.category;
   const relatedProducts = typeof category === "string" && category.trim() && category.length <= 255
     ? relatedCards
     : [];
   const product = hydrateStorefrontProduct(row, {
-    imagesMap, addressMap: new Map(), pricingMap, cjContentMap, canonicalVariantsMap: variantsMap,
+    imagesMap, pricingMap, cjContentMap, canonicalVariantsMap: variantsMap,
   });
-  const resultProduct = publicStorefrontProduct(product, { canonicalVariants: !!variantsMap.get(productId)?.length, relatedProducts });
-  const imageVariants = await findCatalogImages([
-    resultProduct.img, ...resultProduct.images, ...resultProduct.variants.map(({ image }) => image),
-    ...resultProduct.relatedProducts.map(({ img }) => img),
-  ]);
-  for (const card of resultProduct.relatedProducts) {
-    if (imageVariants[card.img]) card.imageVariants = imageVariants[card.img];
-  }
-  if (Object.keys(imageVariants).length) resultProduct.imageVariants = imageVariants;
-  return resultProduct;
+  return applyStorefrontMedia(publicStorefrontProduct(product, { canonicalVariants: !!variantsMap.get(productId)?.length, relatedProducts }), true);
 }));
 
 // Shop route
@@ -8074,15 +8143,18 @@ router.get("/api/shop", async (req, res) => {
     const result = await pool.request().query("SELECT * FROM [dbo].[Products_tbl]");
     const rows = normalizeResult(result);
 
-    const [imagesMap, addressMap, pricingMap, cjContentMap] = await Promise.all([
+    const [imagesMap, pricingMap, cjContentMap] = await Promise.all([
       loadProductImages(pool),
-      loadProductAddresses(pool),
       loadCanonicalProductPricing(pool, rows.map((row) => row.PID ?? row.id)),
       loadCjStorefrontContent(pool),
     ]);
     const canonicalVariantsMap = await loadCanonicalProductVariants(pool, pricingMap);
 
-    const products = rows.map((row) => hydrateStorefrontProduct(row, { imagesMap, addressMap, pricingMap, cjContentMap, canonicalVariantsMap }));
+    const products = await Promise.all(rows.map(async (row) => {
+      const id = Number(row.PID ?? row.id);
+      const product = hydrateStorefrontProduct(row, { imagesMap, pricingMap, cjContentMap, canonicalVariantsMap });
+      return applyStorefrontMedia(publicStorefrontProduct(product, { canonicalVariants: !!canonicalVariantsMap.get(id)?.length }));
+    }));
 
     res.json(products);
   } catch (err) {
@@ -8105,7 +8177,7 @@ router.get("/api/category/:categoryId", async (req, res) => {
     const rows = normalizeResult(result);
 
     if (rows.length > 0) {
-      res.json({ category: rows[0] });
+      res.json({ category: await applyStorefrontMedia(publicStorefrontProduct(mapProductRow(rows[0]))) });
     } else {
       res.status(404).json({ error: "Category not found" });
     }
@@ -8129,7 +8201,7 @@ router.get("/api/product/:productId", async (req, res) => {
     const rows = normalizeResult(result);
 
     if (rows.length > 0) {
-      res.json({ product: rows[0] });
+      res.json({ product: await applyStorefrontMedia(publicStorefrontProduct(mapProductRow(rows[0]))) });
     } else {
       res.status(404).json({ error: "Product not found" });
     }

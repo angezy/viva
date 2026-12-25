@@ -6,6 +6,7 @@ const IMAGE_FIELDS = [
   "url", "imageUrl", "src", "path", "bigImage", "mainImage", "cover", "image", "img",
   "productImage", "images", "imageList", "productImages", "productImageList", "detailImages",
   "detailImageList", "variantImage", "variantImageUrl", "variantList", "variants",
+  "buyerReviews", "buyerReviewList", "commentUrls", "flagIconUrl", "flagUrl",
 ];
 
 function resolveCjProductName(reference, ...products) {

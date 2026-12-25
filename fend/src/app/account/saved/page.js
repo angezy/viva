@@ -150,7 +150,7 @@ export default function SavedProductsPage() {
               return (
                 <ProductCard
                   key={id}
-                  href={`/product/${id}`}
+                  href={item.slug ? `/product/${encodeURIComponent(item.slug)}` : "/shop"}
                   image={productImage(item)}
                   alt={item.alt}
                   title={productName(item)}

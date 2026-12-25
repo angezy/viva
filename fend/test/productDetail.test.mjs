@@ -136,6 +136,9 @@ test("grouped CJ options exclude the generated product-level pricing row", () =>
   const variants = [base, red, purple];
   const title = "Beauty Instrument";
   assert.deepEqual(groupProductVariants(title, variants, { isCjProduct: true }).variants, [red, purple]);
+  assert.deepEqual(groupProductVariants(title, [
+    { ...base, sku: "", isDefaultPricingVariant: true }, { ...red, sku: "" }, { ...purple, sku: "" },
+  ]).variants.map(({ id }) => id), [red.id, purple.id]);
   assert.equal(groupProductVariants(title, variants), null);
   assert.equal(groupProductVariants(title, [base], { isCjProduct: true }), null);
   assert.equal(groupProductVariants(title, [{ ...base, sku: "STOCK-DEFAULT" }, red, purple], { isCjProduct: true }), null);

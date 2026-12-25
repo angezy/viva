@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { Box, Button, Card, CardContent, CardMedia, Container, Divider, Grid, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, CardMedia, Container, Divider, Grid, Stack, Typography } from "@mui/material";
 import { canAccessCheckoutStep, readCheckoutState, shippingCost, shippingLabel } from "./checkoutState";
 import { CheckoutPageSkeleton } from "../../components/LoadingSkeletons";
+import { signInHref } from "../../lib/signInReturnPath";
 
 export const CHECKOUT_STEPS = [
   { key: "overview", label: "Checkout", href: "/checkout" },
@@ -150,14 +151,16 @@ export function CheckoutLoading() {
   return <CheckoutPageSkeleton />;
 }
 
-export function CheckoutAuthPrompt() {
+export function CheckoutAuthPrompt({ error, returnPath }) {
   return (
-    <Card sx={{ bgcolor: "#ffffff", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 3 }}>
-      <CardContent>
-        <Typography variant="h5" sx={{ fontWeight: 900, mb: 1 }}>Sign in to continue</Typography>
-        <Typography sx={{ color: "var(--color-text-secondary)", mb: 2 }}>Your cart and order need to be linked to a secure customer session.</Typography>
-        <Stack direction="row" spacing={1.5}><Button component={Link} href="/signin" variant="contained" sx={{ borderRadius: 999 }}>Sign in</Button><Button component={Link} href="/cart" variant="outlined" sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 999 }}>Return to cart</Button></Stack>
-      </CardContent>
-    </Card>
+    <Container maxWidth="sm" sx={{ py: 6 }}>
+      <Card sx={{ bgcolor: "#ffffff", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 3 }}>
+        <CardContent>
+          {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+          <Typography variant="h5" sx={{ fontWeight: 900, mb: 2 }}>Sign in to continue</Typography>
+          <Stack direction="row" spacing={1.5}><Button component={Link} href={signInHref(returnPath)} variant="contained" sx={{ borderRadius: 999 }}>Sign in</Button><Button component={Link} href="/cart" variant="outlined" sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 999 }}>Return to cart</Button></Stack>
+        </CardContent>
+      </Card>
+    </Container>
   );
 }

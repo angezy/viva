@@ -1,3 +1,5 @@
+import { hideSupplierBranding } from "./customerFacingText";
+
 const STORAGE_KEY = "weluxo_recently_viewed_v1";
 const MAX_RECENT_PRODUCTS = 8;
 
@@ -23,7 +25,13 @@ export function getRecentlyViewed() {
   if (!canUseStorage()) return [];
   try {
     const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed.filter((item) => item && item.key && item.slug) : [];
+    return Array.isArray(parsed) ? parsed.filter((item) => item && item.key && item.slug).flatMap((item) => {
+      const title = hideSupplierBranding(item.title, "Untitled product");
+      const brandedSlug = hideSupplierBranding(item.slug) !== item.slug || /^cj-product-/i.test(item.slug);
+      if (brandedSlug) return [];
+      const image = /(?:cjdropshipping|cjpacket)\.[a-z]+|\/uploads\/cj-/i.test(item.image) ? "" : item.image;
+      return [{ ...item, title, image }];
+    }) : [];
   } catch (_error) {
     return [];
   }

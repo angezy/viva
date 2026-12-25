@@ -88,7 +88,7 @@ export default function CheckoutSuccessOrderPage() {
         <Box>
           <Typography variant="h6" sx={{ fontWeight: 800, mb: 1 }}>What happens next?</Typography>
           <Stack spacing={0.75} color="var(--color-text-secondary)">
-            <Typography>✓ Order confirmed</Typography><Typography>✓ Supplier processing</Typography><Typography>✓ Shipping tracking created</Typography><Typography>✓ Delivery</Typography>
+            <Typography>✓ Order confirmed</Typography><Typography>✓ Preparing your order</Typography><Typography>✓ Shipping tracking created</Typography><Typography>✓ Delivery</Typography>
           </Stack>
         </Box>
         <Typography variant="body2" textAlign="center" color="var(--color-text-secondary)">Need help? <a href="/contact" style={{ color: "inherit" }}>Contact Weluxo support</a> · <a href={`/invoice/${encodeURIComponent(orderId)}`} style={{ color: "inherit" }}>View invoice</a></Typography>

@@ -10,7 +10,6 @@
     ]
   },
   "production": {
-    "source": "https://cf.cjdropshipping.com/a2e6e991-444d-4db2-8a31-29602ccaf8aa.jpg",
     "path": "/images/home/hero-96eb2d9d18f09662.jpg",
     "base": "/images/home/hero-96eb2d9d18f09662",
     "width": 800,

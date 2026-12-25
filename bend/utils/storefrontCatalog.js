@@ -1,4 +1,6 @@
-const { legacyProductSlug } = require("./storefrontProduct");
+const { storefrontProductSlug } = require("./storefrontProduct");
+const { hideSupplierBranding } = require("./customerFacingText");
+const { storefrontImage } = require("./catalogImages");
 
 const MAX_PRODUCT_ID = 2147483647;
 
@@ -46,14 +48,14 @@ function storefrontPrice(value) {
 }
 
 function storefrontCard(row, pricing) {
-  const name = row.Name?.trim() || "Untitled product";
-  const slug = legacyProductSlug(row.Name);
+  const name = hideSupplierBranding(row.Name, "Untitled product");
+  const slug = storefrontProductSlug(row.Name, row.PID);
   return {
     id: row.PID,
     name,
     slug: slug && slug.length <= 255 ? slug : null,
     category: row.Category?.trim() || "",
-    description: (row.Description || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
+    description: hideSupplierBranding((row.Description || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")),
     img: row.Cover?.trim() || row.Img?.trim() || null,
     price: storefrontPrice(pricing?.salePrice ?? row.SalePrice ?? row.SellingPrice ?? row.Price),
     currency: pricing?.currency || row.Currency || "USD",
@@ -75,10 +77,11 @@ function createStorefrontCatalogHandler(loadRows, loadPricing, reportError = con
       ]);
       const hasMore = rows.length > filters.limit;
       return res.json({
-        products: page.map((row, index) => {
+        products: await Promise.all(page.map(async (row, index) => {
           const card = storefrontCard(row, pricing.get(row.PID));
+          card.img = await storefrontImage(card.img, images[index]);
           return images[index] ? { ...card, imageVariants: images[index] } : card;
-        }),
+        })),
         previousCursor: (filters.previous ? hasMore : filters.cursor != null) ? page[0]?.PID ?? null : null,
         nextCursor: (filters.previous ? filters.cursor != null : hasMore) ? page.at(-1)?.PID ?? null : null,
       });

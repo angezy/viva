@@ -1,7 +1,7 @@
 {
     "scripts": {
         "start": "node server.js",
-        "dev": "set \"NODE_ENV=development\" && npx nodemon server.js",
+        "dev": "set \"NODE_ENV=development\" && nodemon --watch server.js --watch graphqlSchema.js --watch config --watch routes --watch utils server.js",
         "test": "node --test test/*.test.js",
         "test:security-db": "node --test test/db-security.integration.test.js",
         "migrate:security:plan": "node scripts/runSecurityMigrations.js",

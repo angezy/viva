@@ -289,7 +289,7 @@ export default function HelpChatWidget({ floating = true, initialOpen = false, t
     setConfig((current) => ({
       ...current,
       title: current.title.endsWith(" Support") ? `${current.title.slice(0, -" Support".length)} AI Concierge` : current.title,
-      subtitle: current.subtitle === "A team member will reply from Telegram" ? `Answers from the ${siteSettings.siteName} help library` : current.subtitle,
+      subtitle: current.subtitle === "A team member will reply shortly" ? `Answers from the ${siteSettings.siteName} help library` : current.subtitle,
     }));
   }
 
@@ -387,7 +387,7 @@ export default function HelpChatWidget({ floating = true, initialOpen = false, t
       if (!response.ok) throw new Error(data.error || config.error);
       if (data.humanSupport) {
         setHumanSupportEnabled(true);
-        setConfig((current) => ({ ...current, title: `${current.title.replace(/ AI Concierge$/, "")} Support`, subtitle: "A team member will reply from Telegram" }));
+        setConfig((current) => ({ ...current, title: `${current.title.replace(/ AI Concierge$/, "")} Support`, subtitle: "A team member will reply shortly" }));
         try { window.sessionStorage.setItem("weluxoChatHumanSupport", "true"); } catch (_storageError) {}
       }
       setMessages((current) => [...current, ...(restarted ? [{ role: "user", text: message }] : []), { role: "assistant", text: data.reply || config.error }]);

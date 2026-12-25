@@ -9,7 +9,8 @@ test("CJ image processing bounds downloads, publishes responsive assets, and res
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "viva-catalog-images-"));
   process.env.CATALOG_IMAGE_STORAGE_DIR = directory;
   const {
-    enqueueCatalogImages, findCatalogImage, imageSource, optimizeCatalogImage, publicDir, startCatalogImageWorker, variantFile,
+    enqueueCatalogImages, findCatalogImage, findStorefrontImage, imageSource, optimizeCatalogImage, originalPath, publicDir,
+    readStorefrontOriginal, startCatalogImageWorker, variantFile,
   } = require("../utils/catalogImages");
   const originalFetch = global.fetch;
   t.after(async () => {
@@ -56,6 +57,14 @@ test("CJ image processing bounds downloads, publishes responsive assets, and res
   assert.deepEqual(asset.widths, [160, 280]);
   assert.equal(asset.width, 280);
   assert.equal(asset.height, 400);
+  assert.equal(await findStorefrontImage(cover), `${asset.base}-280.webp`);
+  const uncached = "https://cf.cjdropshipping.com/uncached.jpg";
+  const fallback = await findStorefrontImage(uncached);
+  assert.ok(fallback.startsWith(`${originalPath}/`));
+  assert.equal(await findStorefrontImage(uncached), fallback);
+  assert.equal(fetchCount, 1);
+  assert.equal(await findStorefrontImage("https://track.cjpacket.com/unsupported.jpg"), null);
+  assert.equal(await findStorefrontImage("/images/store.jpg"), "/images/store.jpg");
   const files = await fs.readdir(publicDir);
   assert.equal(files.length, 4);
   assert.ok(files.every((name) => variantFile.test(name)));
@@ -67,6 +76,16 @@ test("CJ image processing bounds downloads, publishes responsive assets, and res
   assert.deepEqual(await optimizeCatalogImage("https://cf.cjdropshipping.com/same-bytes.png"), asset);
   assert.equal(fetchCount, 2);
   assert.deepEqual(await fs.readdir(publicDir), files);
+  assert.equal(await readStorefrontOriginal("a".repeat(64)), null);
+  assert.equal(await readStorefrontOriginal("../sources/invalid"), null);
+  const fallbackId = fallback.split("/").at(-1);
+  const [original, concurrentOriginal] = await Promise.all([readStorefrontOriginal(fallbackId), readStorefrontOriginal(fallbackId)]);
+  assert.deepEqual(original, { bytes, contentType: "image/png" });
+  assert.equal(concurrentOriginal, original);
+  assert.equal(fetchCount, 3);
+  assert.deepEqual(await fs.readdir(path.join(directory, "jobs")), [`${fallbackId}.json`]);
+  assert.deepEqual(await optimizeCatalogImage(uncached), asset);
+  assert.equal(await findStorefrontImage(uncached), `${asset.base}-280.webp`);
   await assert.rejects(optimizeCatalogImage("https://cf.cjdropshipping.com/oversized.png"), /unsupported image response/);
   await assert.rejects(optimizeCatalogImage("https://cf.cjdropshipping.com/wrong-type"), /unsupported image response/);
   await assert.rejects(optimizeCatalogImage("https://cf.cjdropshipping.com/animated.gif"));

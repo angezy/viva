@@ -2,7 +2,23 @@
 
 Record a single dated entry for each completed, meaningful behavior, architecture, or workflow change. Include compatibility or migration implications when applicable and link to the relevant knowledge. Use Git for file-level detail.
 
+## 2026-12-18
+
+- [Storefront] Return `200` with an empty user for signed-out storefront session checks. See [identity and access](architecture.md#identity-and-access).
+
+- [Storefront] Product photos with pending or missing responsive variants can use their original image through a same-origin URL. See [catalog image delivery](storefront-performance.md#release-procedure).
+
 ## 2026-12-17
+
+- [Development] Scoped the backend dev watcher to Express source so catalog image queue writes and frontend builds no longer restart it. See [development commands](development.md#packages-and-commands).
+
+- [Launch planning] Audited the local storefront and staff entry and documented customer trust gaps, owner workflows, and release and acquisition gates in the [Weluxo launch plan](launch-readiness-plan.md).
+
+- [Storefront] Hide CJ SKUs from customer catalog, cart, and order responses. Cart additions use the selected catalog variant ID, and the server retains the supplier SKU for fulfillment. See [storefront and checkout](commerce.md#storefront-and-checkout).
+
+- [Checkout] Require customer sign-in to check out, start or confirm payment, and create an order. Guest carts merge into the customer cart at sign-in, and an expired sign-in during Stripe payment can resume the original checkout return. See [storefront and checkout](commerce.md#storefront-and-checkout).
+
+- [Storefront] Removed CJ branding from public catalog copy, product links, image sources, checkout and order tracking. Freight quotes use neutral service IDs and existing product links continue to resolve. Backfill existing supplier media before rollout. See [storefront and checkout](commerce.md#storefront-and-checkout).
 
 - [Checkout] Retry transient CJ connection failures when checking live shipping rates. Return a temporary outage message for provider failures and include the failed API path and network code in backend logs. See [CJ Dropshipping](commerce.md#fulfillment-and-email).
 

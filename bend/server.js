@@ -167,6 +167,19 @@ async function referencedPublicUpload(req, res, next) {
     return res.status(503).json({ error: "Upload access is temporarily unavailable" });
   }
 }
+app.get([`${catalogImages.originalPath}/:id`, `/api${catalogImages.originalPath}/:id`], async (req, res) => {
+  try {
+    const image = await catalogImages.readStorefrontOriginal(req.params.id);
+    if (!image) return res.sendStatus(404);
+    res.setHeader("Content-Type", image.contentType);
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    return res.send(image.bytes);
+  } catch (error) {
+    return res.sendStatus(error.code === "ENOENT" ? 404 : 502);
+  }
+});
 app.use([catalogImages.publicPath, `/api${catalogImages.publicPath}`], (req, res, next) => {
   if (!catalogImages.variantFile.test(req.path.slice(1))) return res.sendStatus(404);
   return next();

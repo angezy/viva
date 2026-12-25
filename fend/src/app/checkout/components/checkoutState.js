@@ -1,3 +1,5 @@
+import { hideSupplierBranding } from "../../lib/customerFacingText";
+
 export const CHECKOUT_STORAGE_KEY = "weluxo_checkout_state";
 
 export const defaultCheckoutState = {
@@ -5,7 +7,6 @@ export const defaultCheckoutState = {
     email: "",
     phone: "",
     subscribe: false,
-    guest: true,
     ownerEmail: "",
   },
   shipping: {
@@ -69,27 +70,23 @@ export function updateCheckoutState(patch) {
 }
 
 export function reconcileCheckoutIdentity(state = readCheckoutState(), user) {
-  const accountEmail = user?.guest ? "" : String(user?.email || "").trim().toLowerCase();
+  const accountEmail = String(user?.email || "").trim().toLowerCase();
   if (!accountEmail) return state;
 
   const information = state?.information || {};
   const savedEmail = String(information.email || "").trim().toLowerCase();
   const savedOwnerEmail = String(information.ownerEmail || "").trim().toLowerCase();
-  const belongsToAnotherAccount = savedOwnerEmail
-    ? savedOwnerEmail !== accountEmail
-    : Boolean(savedEmail && savedEmail !== accountEmail);
-  const email = belongsToAnotherAccount || !savedEmail ? accountEmail : information.email;
+  const sameAccount = savedOwnerEmail === accountEmail;
+  const email = sameAccount && savedEmail ? information.email : accountEmail;
 
   return {
     ...state,
     information: {
-      ...information,
+      ...(sameAccount ? information : defaultCheckoutState.information),
       email,
       ownerEmail: accountEmail,
     },
-    shipping: belongsToAnotherAccount
-      ? { ...defaultCheckoutState.shipping, method: state?.shipping?.method || defaultCheckoutState.shipping.method, ownerEmail: accountEmail }
-      : { ...(state?.shipping || defaultCheckoutState.shipping), ownerEmail: accountEmail },
+    shipping: { ...(sameAccount ? state?.shipping || defaultCheckoutState.shipping : defaultCheckoutState.shipping), ownerEmail: accountEmail },
   };
 }
 
@@ -108,7 +105,7 @@ function defaultShippingAddress(addresses) {
 export function hydrateCheckoutFromAccount(state = readCheckoutState(), user, accountDetails) {
   const previousOwnerEmail = String(state?.information?.ownerEmail || "").trim().toLowerCase();
   const checkout = reconcileCheckoutIdentity(state, user);
-  const accountEmail = user?.guest ? "" : String(user?.email || "").trim().toLowerCase();
+  const accountEmail = String(user?.email || "").trim().toLowerCase();
   if (!accountEmail) return checkout;
 
   const savedAddress = defaultShippingAddress(accountDetails?.addresses);
@@ -156,10 +153,11 @@ export function shippingCost(shipping) {
 
 export function shippingLabel(shipping) {
   if (shipping && typeof shipping === "object") {
-    return String(shipping.label || shipping.logisticName || shipping.method || "Shipping");
+    const label = shipping.label || shipping.logisticName || shipping.method;
+    return /^service-[a-f0-9]{64}$/.test(label) ? "Shipping" : hideSupplierBranding(label, "Shipping");
   }
   if (!shipping) return "Shipping";
-  return shipping === "express" ? "Express Shipping" : shipping === "standard" ? "Standard Shipping" : String(shipping);
+  return shipping === "express" ? "Express Shipping" : shipping === "standard" ? "Standard Shipping" : hideSupplierBranding(shipping, "Shipping");
 }
 
 export function isInformationComplete(state = readCheckoutState()) {
@@ -187,6 +185,6 @@ export function canAccessCheckoutStep(state = readCheckoutState(), step) {
 }
 
 export function shippingWindow(shipping) {
-  if (shipping && typeof shipping === "object") return String(shipping.window || "Delivery estimate pending");
+  if (shipping && typeof shipping === "object") return hideSupplierBranding(shipping.window, "Delivery estimate pending");
   return shipping === "express" ? "3–7 business days" : shipping === "standard" ? "7–15 business days" : "Delivery estimate pending";
 }

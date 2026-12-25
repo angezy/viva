@@ -18,6 +18,7 @@ import {
   SupportAgentOutlined,
 } from "@mui/icons-material";
 import { useSiteSettings } from "../components/SiteThemeProvider";
+import { displayCatalogSku } from "../lib/customerFacingText";
 import {
   Alert,
   Box,
@@ -153,8 +154,8 @@ function CartItem({ item, pending, onQuantity, onRemove, onSave }) {
             </Stack>
 
             <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.25, sm: 2 }} sx={{ mt: 0.75, color: "#7a7d82" }}>
-              <Typography variant="caption">SKU: {item.sku || `WLX-${item.productId}`}</Typography>
-              <Typography variant="caption">Variant: Standard</Typography>
+              {displayCatalogSku(item.sku) && <Typography variant="caption">SKU: {item.sku}</Typography>}
+              <Typography variant="caption">Variant: {item.variantName || "Standard"}</Typography>
             </Stack>
 
             <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mt: 1 }}>
@@ -213,7 +214,7 @@ export default function CartPage() {
   const router = useRouter();
   const siteSettings = useSiteSettings();
   const exitCouponCode = String(siteSettings?.welcomePopupEnabled ? siteSettings?.welcomePopupCouponCode || "" : "").trim();
-  const [user, setUser] = useState({ id: "guest", guest: true });
+  const [user, setUser] = useState(null);
   const [items, setItems] = useState([]);
   const [subtotal, setSubtotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -272,7 +273,7 @@ export default function CartPage() {
     setError("");
     try {
       const [session, cart] = await Promise.all([fetchSession(), fetchCart()]);
-      setUser(session?.user || { id: "guest", guest: true });
+      setUser(session?.user || null);
       syncCart(cart);
     } catch (err) {
       setError(err.message || "Unable to load cart");
@@ -427,23 +428,11 @@ export default function CartPage() {
 
   function handleProceedToCheckout() {
     if (!items.length || loading) return;
-    if (user && !user.guest) {
+    if (user) {
       router.push("/checkout");
       return;
     }
     setCheckoutAuthOpen(true);
-  }
-
-  function continueAsGuest() {
-    const current = readCheckoutState();
-    // Keep this checkout explicitly guest-owned. Guest orders are keyed by the
-    // server's guest identity and cannot be claimed by a later account.
-    updateCheckoutState({
-      information: { ...current.information, guest: true, ownerEmail: "" },
-      shipping: { ...current.shipping, ownerEmail: "" },
-    });
-    setCheckoutAuthOpen(false);
-    router.push("/checkout");
   }
 
   const summary = (
@@ -524,19 +513,15 @@ export default function CartPage() {
       </Container>
 
       <Dialog open={checkoutAuthOpen} onClose={() => setCheckoutAuthOpen(false)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3, p: 1 } }}>
-        <DialogTitle sx={{ fontWeight: 900, pb: 1 }}>How would you like to checkout?</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 900, pb: 1 }}>Sign in to check out</DialogTitle>
         <DialogContent>
           <Typography color="text.secondary" sx={{ mb: 2.5 }}>
-            Sign in or create an account to keep your orders together, or purchase as a guest.
+            Sign in or create a customer account to place your order.
           </Typography>
           <Stack spacing={1.25}>
             <Button component={Link} href="/signin?next=%2Fcheckout" variant="contained" fullWidth onClick={() => setCheckoutAuthOpen(false)} sx={{ borderRadius: 999, py: 1.25, fontWeight: 800 }}>Sign in</Button>
             <Button component={Link} href="/signup?next=%2Fcheckout" variant="outlined" fullWidth onClick={() => setCheckoutAuthOpen(false)} sx={{ borderRadius: 999, py: 1.25, fontWeight: 800, color: "var(--color-primary)", borderColor: "var(--color-primary)" }}>Sign up</Button>
-            <Button variant="text" fullWidth onClick={continueAsGuest} sx={{ borderRadius: 999, py: 1.1, fontWeight: 800, color: "var(--color-text-secondary)" }}>Continue as guest</Button>
           </Stack>
-          <Typography variant="caption" color="text.secondary" sx={{ display: "block", textAlign: "center", mt: 2 }}>
-            Guest purchases are private and will not appear in an account created later with the same email or phone number.
-          </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 2, pb: 1 }}><Button onClick={() => setCheckoutAuthOpen(false)}>Cancel</Button></DialogActions>
       </Dialog>

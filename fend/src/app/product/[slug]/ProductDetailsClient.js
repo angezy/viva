@@ -45,7 +45,7 @@ import { readCheckoutState, updateCheckoutState } from "../../checkout/component
 import { showCartAddedToast } from "../../components/CartAddedToast";
 import ProductCard from "../../components/ProductCard";
 import ProductPhoto from "../../components/ProductPhoto";
-import { hideSupplierBranding } from "../../lib/customerFacingText";
+import { displayCatalogSku, hideSupplierBranding } from "../../lib/customerFacingText";
 import { toast } from "../../lib/notifications";
 import { rememberProduct } from "../../lib/recentProducts";
 import ModelColorPicker from "./ModelColorPicker";
@@ -102,12 +102,14 @@ function normalizeProductVariants(value) {
     if (!variant || typeof variant !== "object") return null;
     const image = getImageValue(variant.image || variant.imageUrl || variant.variantImage || variant.variantImageUrl);
     const id = String(variant.id ?? variant.vid ?? variant.variantId ?? variant.sku ?? index).trim();
-    const sku = String(variant.sku ?? variant.variantSku ?? variant.productSku ?? id).trim();
-    const name = String(variant.name ?? variant.title ?? variant.variantName ?? variant.variantNameEn ?? sku ?? `Variant ${index + 1}`).trim();
+    const sku = String(variant.sku ?? variant.variantSku ?? variant.productSku ?? "").trim();
+    const name = String(variant.name ?? variant.title ?? variant.variantName ?? variant.variantNameEn ?? (sku || `Variant ${index + 1}`)).trim();
     const numericPrice = Number(variant.price ?? variant.salePrice ?? variant.shopPrice);
     const numericStock = Number(variant.stock ?? variant.quantity ?? variant.inventory);
     return [id || sku || String(index), {
       id: id || sku || String(index),
+      catalogVariantId: variant.catalogVariantId,
+      isDefaultPricingVariant: variant.isDefaultPricingVariant === true,
       sku,
       name,
       image,
@@ -220,7 +222,7 @@ function normalizeProduct(product = {}) {
   const normalizedVariants = normalizeProductVariants(product.variants || product.Variants);
   const variantLabels = productVariantLabels(title, normalizedVariants);
   const variants = normalizedVariants.map((variant, index) => ({ ...variant, label: variantLabels[index] }));
-  const isCjProduct = Boolean(product.isCjProduct ?? product.IsCjProduct ?? product.cjPid ?? product.CjPid);
+  const isCjProduct = Boolean(product.shippingEstimateAvailable ?? product.isCjProduct ?? product.IsCjProduct ?? product.cjPid ?? product.CjPid);
   const variantGroups = groupProductVariants(title, variants, { isCjProduct });
   const rawPrice = product.price ?? product.Price ?? 0;
   const rawCompareAtPrice = product.compareAtPrice ?? product.CompareAtPrice ?? product.originalPrice ?? product.OriginalPrice;
@@ -250,7 +252,7 @@ function normalizeProduct(product = {}) {
     images: uniqueImages,
     variants: variantGroups?.variants ?? variants,
     variantGroups,
-    isCjProduct,
+    shippingEstimateAvailable: Boolean(product.shippingEstimateAvailable ?? isCjProduct),
     buyerReviews,
     buyerReviewTotal: Number.isFinite(reportedBuyerReviewTotal) ? Math.max(buyerReviews.length, reportedBuyerReviewTotal) : buyerReviews.length,
   };
@@ -408,8 +410,9 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
       await addToCart({
         productId: product.id,
         title: product.title,
-        variantId: selectedVariant?.id || null,
-        sku: displayedSku,
+        ...(selectedVariant?.catalogVariantId
+          ? { variantId: selectedVariant.catalogVariantId }
+          : { sku: selectedVariant?.sku || product.sku }),
         variantName: selectedVariant?.name || null,
         price: displayedPrice,
         image,
@@ -549,7 +552,7 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
 
   const selectedVariant = product.variants.find((variant) => variant.id === selectedVariantId) || product.variants[0] || null;
   const displayedPrice = selectedVariant?.price ?? product.price;
-  const displayedSku = selectedVariant?.sku || product.sku;
+  const displayedSku = displayCatalogSku(selectedVariant?.sku || product.sku);
   const displayedStock = selectedVariant?.stock ?? product.stock;
   const displayedInStock = displayedStock === null || displayedStock > 0;
   const hasDiscount = Boolean(product.compareAtPrice && product.compareAtPrice > displayedPrice);
@@ -557,7 +560,7 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
   const stockLabel = displayedStock === null ? "In stock" : displayedStock > 0 ? `${displayedStock} available` : "Out of stock";
   const infoTabs = [
     { id: "details", label: "Product details" },
-    ...(product.isCjProduct ? [{ id: "buyer-reviews", label: `Buyer reviews (${product.buyerReviewTotal})` }] : []),
+    ...(product.buyerReviewTotal ? [{ id: "buyer-reviews", label: `Buyer reviews (${product.buyerReviewTotal})` }] : []),
     { id: "shipping", label: "Shipping & returns" },
     { id: "care", label: "Care guide" },
   ];
@@ -708,7 +711,7 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
                           {adding ? "Adding to cart..." : displayedInStock ? "Add to cart" : "Out of stock"}
                         </Button>
                       </Stack>
-                      {product.isCjProduct && (
+                      {product.shippingEstimateAvailable && (
                         <Box component="form" onSubmit={handleShippingEstimate} sx={{ p: 1.75, border: "1px solid var(--color-border)", borderRadius: 2.5, bgcolor: "var(--color-surface-muted)" }}>
                           <Stack spacing={1.25}>
                             <Stack direction="row" spacing={1} alignItems="center"><LocalShippingOutlined sx={{ color: "var(--color-primary)", fontSize: 20 }} /><Typography sx={{ fontWeight: 900 }}>Live delivery options</Typography></Stack>

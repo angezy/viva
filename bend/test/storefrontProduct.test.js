@@ -8,6 +8,16 @@ test("matches legacy URL slug conversion and keeps ascending collision precedenc
   assert.equal(await findLegacyProductId("cafe", async () => rows), 2);
 });
 
+test("a branded product gets a neutral canonical URL and its old URL still resolves", async () => {
+  const { storefrontProductSlug } = require("../utils/storefrontProduct");
+  const rows = [{ PID: 6, Name: "Desk Lamp" }, { PID: 7, Name: "CJ Dropshipping Desk Lamp" }];
+  assert.equal(storefrontProductSlug(rows[1].Name, 7), "item-7-desk-lamp");
+  assert.equal(storefrontProductSlug("CJ Product CJABC123", 8), "item-8");
+  assert.equal(await findLegacyProductId("desk-lamp", async () => rows), 6);
+  assert.equal(await findLegacyProductId("item-7-desk-lamp", async () => rows), 7);
+  assert.equal(await findLegacyProductId("cj-dropshipping-desk-lamp", async () => rows), 7);
+});
+
 test("finds products beyond the former first batch in one candidate read", async () => {
   const rows = Array.from({ length: 270 }, (_, i) => ({ PID: i + 1, Name: i === 256 ? "Target" : "Other" }));
   const reads = [];
@@ -59,24 +69,47 @@ test("handler returns raw product, distinguishes confirmed 404, and returns 5xx 
 
 test("detail projections omit internal fields in every object and suppress supplier fallback prices", () => {
   const { publicStorefrontProduct } = require("../utils/storefrontProduct");
+  const variantId = "c64ef6a5-f742-4f99-bb57-9cf39f92d369";
   const product = {
-    id: 5, name: "Sample", price: 25, buyPrice: 3, unitProfit: 22, marginPercent: 88,
+    id: 5, name: "CJ Dropshipping Sample", brand: "CJ Dropshipping", alt: "cj:123", price: 25,
+    description: "A lamp. https://cjdropshipping.com/product", buyPrice: 3, unitProfit: 22, marginPercent: 88,
     address: "private warehouse", cjPid: "internal", canonicalProductId: "internal",
-    isCjProduct: true, images: ["/demo.png", { private: "hidden" }],
-    variants: [{ id: "variant", sku: "demo", name: "Blue", price: 3, costPrice: 5, supplier: "internal" }],
-    buyerReviews: [{ id: "review", author: "Buyer", rating: 5, text: "Works", email: "private", images: ["/review.png"] }],
+    isCjProduct: true, sku: "CJ-123", images: ["/demo.png", { private: "hidden" }],
+    variants: [{ id: variantId, sku: "supplier-blue", name: "Blue (supplier-blue)", price: 3, costPrice: 5, supplier: "internal" }],
+    buyerReviews: [{ id: "cj-comment-0", author: "CJ customer", rating: 5, text: "Works", email: "private", images: ["/review.png"] }],
   };
   const cards = Array.from({ length: 5 }, (_, i) => ({ id: i, slug: "sample", name: "Sample", price: 15, buyPrice: 1 }));
   const dto = publicStorefrontProduct(product, { relatedProducts: cards });
   assert.deepEqual(dto, {
-    id: 5, name: "Sample", price: 25, isCjProduct: true, images: ["/demo.png"],
-    variants: [{ id: "variant", sku: "demo", name: "Blue" }],
-    buyerReviews: [{ id: "review", author: "Buyer", text: "Works", rating: 5, images: ["/review.png"] }],
+    id: 5, slug: "item-5-sample", name: "Sample", brand: "Generic", alt: "Sample",
+    description: "A lamp.", price: 25, shippingEstimateAvailable: true, images: ["/demo.png"],
+    variants: [{ id: "option-1", name: "Blue" }],
+    buyerReviews: [{ id: "review-1", author: "Buyer", text: "Works", rating: 5, images: ["/review.png"] }],
     relatedProducts: cards.slice(0, 4).map(({ id, name, slug, price }) => ({ id, name, slug, price })),
   });
-  assert.equal(publicStorefrontProduct(product, { canonicalVariants: true }).variants[0].price, 3);
+  assert.deepEqual(publicStorefrontProduct(product, { canonicalVariants: true }).variants[0], {
+    id: variantId, catalogVariantId: variantId, name: "Blue", price: 3,
+  });
 });
 
+test("legacy supplier markers mask the SKU and preserve default pricing identification", () => {
+  const { publicStorefrontProduct } = require("../utils/storefrontProduct");
+  const pricingId = "d9b6b975-85aa-4ae2-a801-f3e5caf3b3ec";
+  const product = {
+    id: 123, name: "Desk lamp", alt: "cj:123", sku: "A123",
+    variants: [
+      { id: pricingId, name: "Default", sku: "CJ-123", price: 25 },
+      { id: "CJABC123", name: "CJABC123", sku: "CJABC123" },
+    ],
+  };
+  const dto = publicStorefrontProduct(product, { canonicalVariants: true });
+  assert.equal(dto.sku, undefined);
+  assert.deepEqual(dto.variants, [
+    { id: pricingId, catalogVariantId: pricingId, name: "Default", price: 25, isDefaultPricingVariant: true },
+    { id: "option-2", name: "Option 2" },
+  ]);
+  assert.equal(publicStorefrontProduct({ id: 4, name: "Desk lamp", sku: "WLX-4" }).sku, "WLX-4");
+});
 
 
 test("compact category handler returns clean labels and a 503 on DB failure", async () => {

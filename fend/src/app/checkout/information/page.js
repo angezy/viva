@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Alert, Box, Button, Card, CardContent, Checkbox, FormControlLabel, Stack, TextField, Typography } from "@mui/material";
-import CheckoutLayout, { CheckoutLoading } from "../components/CheckoutLayout";
+import CheckoutLayout, { CheckoutAuthPrompt, CheckoutLoading } from "../components/CheckoutLayout";
 import { readCheckoutState, reconcileCheckoutIdentity, updateCheckoutState } from "../components/checkoutState";
 import { useCheckoutData } from "../components/useCheckoutData";
 import { toast } from "../../lib/notifications";
@@ -43,13 +42,14 @@ export default function CheckoutInformationPage() {
         ...form,
         email: form.email.trim(),
         phone: form.phone.trim(),
-        ownerEmail: user?.guest ? "" : String(user?.email || "").trim().toLowerCase(),
+        ownerEmail: String(user?.email || "").trim().toLowerCase(),
       },
     });
     router.push("/checkout/shipping");
   }
 
   if (loading) return <CheckoutLoading />;
+  if (!user) return <CheckoutAuthPrompt error={cartError} returnPath="/checkout/information" />;
 
   return (
     <CheckoutLayout currentStep="information" items={items} subtotal={subtotal} discount={discount} couponCode={couponCode} shippingMethod={readCheckoutState().shipping}>
@@ -63,9 +63,6 @@ export default function CheckoutInformationPage() {
               <TextField label="Email address" type="email" value={form.email} onChange={update("email")} required fullWidth autoComplete="email" sx={fieldSx} />
               <TextField label="Contact phone" type="tel" value={form.phone} onChange={update("phone")} required fullWidth autoComplete="tel" sx={fieldSx} />
               <FormControlLabel control={<Checkbox checked={Boolean(form.subscribe)} onChange={(event) => setForm((current) => ({ ...current, subscribe: event.target.checked }))} />} label="Subscribe to Weluxo offers" />
-              {user?.guest && (
-                <Alert severity="info">Guest checkout is available. <Link href="/signin" style={{ color: "inherit", fontWeight: 700 }}>Sign in</Link> to use your account order history and saved details.</Alert>
-              )}
               <Button type="submit" variant="contained" size="large" sx={{ borderRadius: 999, py: 1.3, fontWeight: 800 }}>Continue to shipping</Button>
             </Stack>
           </Box>

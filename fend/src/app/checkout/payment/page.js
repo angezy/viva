@@ -10,6 +10,7 @@ import { isInformationComplete, isShippingComplete, readCheckoutState, shippingC
 import { useCheckoutData } from "../components/useCheckoutData";
 import { createPayment } from "../../lib/apiClient";
 import { toast } from "../../lib/notifications";
+import { signInHref } from "../../lib/signInReturnPath";
 
 const paymentOptions = [
   { value: "card", label: "Card and eligible wallets", detail: "Secure Stripe-hosted checkout" },
@@ -25,13 +26,14 @@ export default function CheckoutPaymentPage() {
   useEffect(() => queueMicrotask(() => setCheckout(readCheckoutState())), [user]);
 
   useEffect(() => {
+    if (!user) return;
     const state = readCheckoutState();
     if (!isInformationComplete(state)) {
       router.replace("/checkout/information");
     } else if (!isShippingComplete(state)) {
       router.replace("/checkout/shipping");
     }
-  }, [router]);
+  }, [router, user]);
 
   const countryName = useMemo(() => Country.getCountryByCode(checkout.shipping.country)?.name || checkout.shipping.country, [checkout.shipping.country]);
   const regionName = useMemo(() => State.getStateByCodeAndCountry(checkout.shipping.region, checkout.shipping.country)?.name || checkout.shipping.region, [checkout.shipping.region, checkout.shipping.country]);
@@ -74,8 +76,7 @@ export default function CheckoutPaymentPage() {
       window.location.assign(checkoutUrl);
     } catch (submitError) {
       if (submitError.message === "unauthorized") {
-        setError("Your session expired. Please sign in before placing the order.");
-        toast.error("Session expired", { description: "Please sign in before placing the order." });
+        router.replace(signInHref("/checkout/payment"));
       } else {
         setError(submitError.message || "Payment could not be completed.");
         toast.error("Checkout error", { description: submitError.message || "Payment could not be completed." });
@@ -87,7 +88,7 @@ export default function CheckoutPaymentPage() {
 
   if (loading) return <CheckoutLoading />;
   if (!user) {
-    return <CheckoutLayout currentStep="payment" items={items} subtotal={subtotal} discount={discount} couponCode={couponCode} shippingMethod={checkout.shipping}><CheckoutAuthPrompt /></CheckoutLayout>;
+    return <CheckoutAuthPrompt error={cartError} returnPath="/checkout/payment" />;
   }
 
   return (

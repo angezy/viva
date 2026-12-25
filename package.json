@@ -2,7 +2,7 @@
   "scripts": {
     "install:all": "node scripts/install-all.js",
     "dev": "node scripts/start-dev.js",
-    "dev:backend": "npx nodemon bend/server.js",
+    "dev:backend": "node bend/node_modules/nodemon/bin/nodemon.js --watch bend/server.js --watch bend/graphqlSchema.js --watch bend/config --watch bend/routes --watch bend/utils bend/server.js",
     "dev:frontend": "npm run dev --prefix fend",
     "start": "node bend/server.js",
     "start:frontend": "npm run start --prefix fend",

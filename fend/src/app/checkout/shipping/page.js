@@ -5,11 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Alert, Box, Button, Card, CardContent, FormControl, FormControlLabel, FormLabel, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from "@mui/material";
 import { Country, State } from "country-state-city";
-import CheckoutLayout, { CheckoutLoading } from "../components/CheckoutLayout";
-import { isInformationComplete, readCheckoutState, updateCheckoutState } from "../components/checkoutState";
+import CheckoutLayout, { CheckoutAuthPrompt, CheckoutLoading } from "../components/CheckoutLayout";
+import { isInformationComplete, readCheckoutState, shippingLabel, shippingWindow, updateCheckoutState } from "../components/checkoutState";
 import { useCheckoutData } from "../components/useCheckoutData";
 import { estimateCartShipping, saveCheckoutDetails } from "../../lib/apiClient";
 import { toast } from "../../lib/notifications";
+import { signInHref } from "../../lib/signInReturnPath";
 
 const fieldSx = {
   "& .MuiOutlinedInput-root": { color: "var(--color-text-primary)", backgroundColor: "#ffffff" },
@@ -42,12 +43,17 @@ export default function CheckoutShippingPage() {
   );
 
   useEffect(() => {
-    if (!isInformationComplete(readCheckoutState())) {
+    if (!user) return;
+    const checkout = readCheckoutState();
+    if (!isInformationComplete(checkout)) {
       router.replace("/checkout/information");
       return;
     }
-    queueMicrotask(() => setForm(readCheckoutState().shipping));
-  }, [router]);
+    queueMicrotask(() => {
+      setForm(checkout.shipping);
+      setShippingOptions(checkout.shipping.logisticName ? [checkout.shipping] : []);
+    });
+  }, [router, user]);
 
   const clearShippingSelection = (current) => ({ ...current, method: "", logisticName: "", label: "", window: "", cost: null, fromCountryCode: "" });
   const update = (field) => (event) => {
@@ -140,19 +146,22 @@ export default function CheckoutShippingPage() {
     const checkout = readCheckoutState();
     const shipping = { ...selectedShipping, ownerEmail: checkout.information?.ownerEmail || "" };
     updateCheckoutState({ shipping });
-    if (user && !user.guest) {
-      try {
-        await saveCheckoutDetails({ information: checkout.information, shipping });
-      } catch (saveError) {
+    try {
+      await saveCheckoutDetails({ information: checkout.information, shipping });
+    } catch (saveError) {
+      if (saveError.message === "unauthorized") {
+        router.replace(signInHref("/checkout/shipping"));
+      } else {
         setError(saveError.message || "Unable to save your details to your account.");
         toast.error("Details not saved", { description: "Please try again before continuing." });
-        return;
       }
+      return;
     }
     router.push("/checkout/payment");
   }
 
   if (loading) return <CheckoutLoading />;
+  if (!user) return <CheckoutAuthPrompt error={cartError} returnPath="/checkout/shipping" />;
 
   return (
     <CheckoutLayout currentStep="shipping" items={items} subtotal={subtotal} discount={discount} couponCode={couponCode} shippingMethod={form}>
@@ -197,7 +206,7 @@ export default function CheckoutShippingPage() {
                         key={option.logisticName || option.method}
                         value={option.logisticName || option.method}
                         control={<Radio />}
-                        label={<Box><Typography>{option.label || option.logisticName}</Typography><Typography variant="body2" color="var(--color-text-secondary)">{option.window || "Delivery time shown by carrier"} · ${Number(option.cost || 0).toFixed(2)}</Typography></Box>}
+                        label={<Box><Typography>{shippingLabel(option)}</Typography><Typography variant="body2" color="var(--color-text-secondary)">{shippingWindow(option)} · ${Number(option.cost || 0).toFixed(2)}</Typography></Box>}
                       />
                     ))}
                   </RadioGroup>

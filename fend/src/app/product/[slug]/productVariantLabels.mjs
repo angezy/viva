@@ -46,9 +46,8 @@ export function productVariantLabels(title, variants) {
 }
 
 export function groupProductVariants(title, variants, { isCjProduct = false } = {}) {
-  // CJ imports create a product-level pricing row with a CJ-prefixed SKU.
-  const options = isCjProduct ? variants.filter(({ name, sku }) =>
-    labelText(name).toLowerCase() !== "default" || !/^CJ-\S+$/i.test(sku)) : variants;
+  const options = variants.filter(({ name, sku, isDefaultPricingVariant }) =>
+    !isDefaultPricingVariant && (!isCjProduct || labelText(name).toLowerCase() !== "default" || !/^CJ-\S+$/i.test(sku)));
   if (options.length < 2) return null;
 
   const models = new Map();

@@ -28,6 +28,26 @@ test("commerce authority is durable and legacy checkout is disabled", () => {
   assert.match(home, /Legacy checkout is disabled/);
 });
 
+test("payment and order creation require a customer session while carts support guests", () => {
+  const home = read("bend/routes/homeroute.js");
+  assert.match(home, /const requireAuth = requireSession\("customer", "user"\)/);
+  for (const endpoint of ["/api/payment/create", "/api/payment/confirm", "/api/orders/create"]) {
+    assert.ok(home.includes(`router.post("${endpoint}", requireAuth,`), endpoint);
+  }
+  assert.match(home, /router\.get\("\/api\/cart", requireCartIdentity,/);
+});
+
+test("cart addition resolves an active catalog variant within the requested product", () => {
+  const addToCart = read("bend/routes/homeroute.js")
+    .split('router.post(["/api/cart", "/api/cart/items"], requireCartIdentity,')[1]
+    .split("router.put(")[0];
+  assert.match(addToCart, /p\.\[Id\] = @CanonicalProductId\s+AND v\.\[Status\] = N'Active'/);
+  assert.match(addToCart, /@VariantId IS NOT NULL AND v\.\[Id\] = @VariantId/);
+  assert.match(addToCart, /@VariantId IS NULL AND v\.\[SKU\] = @SKU/);
+  assert.match(addToCart, /sku: String\(variant\.SKU\)/);
+  assert.match(addToCart, /if \(requestedVariantId && !variant\)\s*\{\s*return res\.status\(409\)/);
+});
+
 test("CJ imports resolve inventory without matching independent product identities", () => {
   const home = read("bend/routes/homeroute.js");
   const resolver = home.split("async function findCanonicalProductForLegacy(")[1].split("async function")[0];

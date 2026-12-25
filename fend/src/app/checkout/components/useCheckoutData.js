@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { fetchAccountDetails, fetchCart, fetchSession } from "../../lib/apiClient";
+import { signInHref } from "../../lib/signInReturnPath";
 import { hydrateCheckoutFromAccount, readCheckoutState, updateCheckoutState } from "./checkoutState";
 
 export function useCheckoutData() {
+  const router = useRouter();
   const [data, setData] = useState({ user: null, items: [], subtotal: 0, discount: 0, couponCode: "", loading: true, error: "" });
 
   useEffect(() => {
@@ -12,25 +15,26 @@ export function useCheckoutData() {
 
     async function load() {
       try {
-        const [session, cart] = await Promise.all([fetchSession(), fetchCart()]);
-        const accountDetails = session?.user && !session.user.guest
-          ? await fetchAccountDetails().catch(() => null)
-          : null;
-        const checkout = hydrateCheckoutFromAccount(readCheckoutState(), session?.user, accountDetails);
-        if (session?.user && !session.user.guest) {
-          updateCheckoutState({ information: checkout.information, shipping: checkout.shipping });
+        const session = await fetchSession();
+        if (!active) return;
+        const user = session?.user;
+        if (!user) {
+          router.replace(signInHref(window.location.pathname));
+          return;
         }
-        if (active) {
-          setData({
-            user: session?.user || { id: "guest", guest: true },
-            items: cart.items || [],
-            subtotal: Number(cart.subtotal) || 0,
-            discount: Number(cart.discount) || 0,
-            couponCode: cart.coupon?.code || "",
-            loading: false,
-            error: "",
-          });
-        }
+        const [cart, accountDetails] = await Promise.all([fetchCart(), fetchAccountDetails().catch(() => null)]);
+        if (!active) return;
+        const checkout = hydrateCheckoutFromAccount(readCheckoutState(), user, accountDetails);
+        updateCheckoutState({ information: checkout.information, shipping: checkout.shipping });
+        setData({
+          user,
+          items: cart.items || [],
+          subtotal: Number(cart.subtotal) || 0,
+          discount: Number(cart.discount) || 0,
+          couponCode: cart.coupon?.code || "",
+          loading: false,
+          error: "",
+        });
       } catch (error) {
         if (active) {
           setData({
@@ -50,7 +54,7 @@ export function useCheckoutData() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   return data;
 }

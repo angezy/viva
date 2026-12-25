@@ -8,9 +8,12 @@ Use npm with a Node version supported by both applications. The locked Next.js 1
 | --- | --- |
 | `npm run install:all` | Installs dependencies for the root and both apps via [install-all.js](../scripts/install-all.js). |
 | `npm run dev` | Starts both package dev scripts via [start-dev.js](../scripts/start-dev.js). The backend package script uses Windows `set` syntax. |
+| `npm run dev:backend` | Starts just the Express development server from the repository root. |
 | `npm run build --prefix fend` | Builds Next into its build output. Use appropriate frontend configuration and inspect build-time data dependencies for the affected pages. |
 | `npm start` and `npm run start:frontend` | Starts Express and the built Next app, respectively. Backend binding defaults to port 5000. |
 | `npm run db:bootstrap` | Applies schema and system seed changes to the configured SQL Server target. Follow [installation and migration guidance](reusable-store-installation.md) before using it. |
+
+Both backend development commands reload Express when `server.js`, `graphqlSchema.js`, or source files under `bend/config`, `bend/routes`, or `bend/utils` change. Catalog image storage, uploads, and frontend files are outside the watch paths. Restart Express manually after changing environment settings or installing dependencies.
 
 The [root scripts](../package.json), [frontend scripts](../fend/package.json), and [backend scripts](../bend/package.json) define the actual commands. No first-party container, CI pipeline, or hosting manifest surfaced in the repository inventory. Runtime hosts, edge routing, backups, and filesystem durability are operator-managed evidence gaps.
 

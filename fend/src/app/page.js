@@ -11,11 +11,13 @@ import bundledHome from "../../data/home.json";
 import bundledBlog from "../../data/blog.json";
 import heroAsset from "./lib/homeHeroAsset.json";
 
+const productionHeroSource = "https://cf.cjdropshipping.com/a2e6e991-444d-4db2-8a31-29602ccaf8aa.jpg";
+
 function withLocalHero(content) {
   const [hero, ...remaining] = Array.isArray(content.heroCards) ? content.heroCards : [];
   if (typeof hero?.image !== "string") return content;
   let asset;
-  if (hero.image === heroAsset.production.source) {
+  if (hero.image === productionHeroSource) {
     asset = heroAsset.production;
   } else if (hero.image.startsWith("data:image/png;base64,")) {
     const original = Buffer.from(hero.image.slice("data:image/png;base64,".length), "base64");

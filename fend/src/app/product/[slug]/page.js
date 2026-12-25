@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { Country } from "country-state-city";
 import ProductDetailsClient from "./ProductDetailsClient";
 import { getSiteSettingsServer, siteUrlFor } from "../../lib/siteSettingsServer";
@@ -25,6 +25,7 @@ async function loadPageData(params) {
   const product = await loadProduct(slug);
   if (!product) notFound();
   const presentation = productDetailPresentation(product, slug);
+  if (presentation.slug !== slug) permanentRedirect("/product/" + encodeURIComponent(presentation.slug));
   const site = await sitePromise;
   const canonical = siteUrlFor(site, "/product/" + encodeURIComponent(presentation.slug));
   return { product, presentation, canonical };

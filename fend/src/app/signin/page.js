@@ -163,7 +163,7 @@ export default function SignInPage() {
                 }} style={{ background: 'transparent', border: 'none', color: '#475569', cursor: 'pointer' }}>
                   {linkGoogle ? 'Use email only' : 'Clear'}
                 </button>
-                <button type="button" onClick={() => router.push('/signup')} style={{ background: 'transparent', border: 'none', color: 'var(--color-primary)', cursor: 'pointer' }}>
+                <button type="button" onClick={() => router.push(returnPath ? `/signup?next=${encodeURIComponent(returnPath)}` : "/signup")} style={{ background: 'transparent', border: 'none', color: 'var(--color-primary)', cursor: 'pointer' }}>
                   Create account
                 </button>
               </div>
