@@ -62,6 +62,10 @@ function stripePaidIssue(event, checkout, paymentId) {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(object.metadata?.checkout_id || ""))) return null;
     return ["payment.captured_without_order", "Captured payment could not be matched", "Stripe confirmed a payment for a Weluxo checkout reference that is missing locally. Reconcile it in Stripe."];
   }
+  if ((object.metadata?.checkout_id && String(object.metadata.checkout_id).toLowerCase() !== String(checkout.id).toLowerCase())
+    || (object.metadata?.user_id && String(object.metadata.user_id) !== String(checkout.user_key))) {
+    return ["payment.captured_without_order", "Captured payment identity mismatch", "Stripe payment metadata differs from the local checkout. Reconcile the payment before taking action."];
+  }
   if (checkout.provider_payment_id && paymentId && checkout.provider_payment_id !== paymentId
     && ["paid", "refunded"].includes(String(checkout.payment_status).toLowerCase())) {
     return ["payment.duplicate_charge", "Multiple captured payments for one checkout", "Stripe confirmed a different payment for a checkout already linked to a captured payment. Reconcile it before taking action."];
@@ -99,7 +103,7 @@ async function releaseReservations(transaction, checkoutId, finalStatus) {
 
     UPDATE [Commerce].[SecureCheckoutSessions]
     SET [checkout_status] = @FinalStatus, [payment_status] = N'Failed', [updated_at] = SYSUTCDATETIME()
-    WHERE [id] = @CheckoutId AND [payment_status] <> N'Paid';
+    WHERE [id] = @CheckoutId AND [payment_status] = N'Pending';
   `);
 }
 
@@ -183,7 +187,7 @@ async function stripeWebhook(req, res) {
             .input("ProviderPaymentId", sql.NVarChar(255), providerPaymentId)
             .query(`
             UPDATE [Commerce].[SecureCheckoutSessions]
-            SET [checkout_status] = CASE WHEN [order_id] IS NULL THEN N'Paid' ELSE [checkout_status] END, [payment_status] = N'Paid',
+            SET [checkout_status] = CASE WHEN [payment_status] = N'Paid' OR [order_id] IS NOT NULL THEN [checkout_status] ELSE N'Paid' END, [payment_status] = N'Paid',
                 [provider_payment_id] = COALESCE(NULLIF(@ProviderPaymentId, N''), [provider_payment_id]),
                 [paid_at] = COALESCE([paid_at], SYSUTCDATETIME()), [updated_at] = SYSUTCDATETIME()
             WHERE [id] = @CheckoutId;
@@ -194,7 +198,7 @@ async function stripeWebhook(req, res) {
         }
         }
       }
-    } else if (disposition === "release" && checkout && String(checkout.payment_status).toLowerCase() !== "paid") {
+    } else if (disposition === "release" && checkout && String(checkout.payment_status).toLowerCase() === "pending") {
       await releaseReservations(transaction, checkout.id, event.type.endsWith("expired") ? "Expired" : "Failed");
     } else if (disposition === "payment_failed" && checkout) {
       // A card PaymentIntent can fail while the hosted Checkout session remains

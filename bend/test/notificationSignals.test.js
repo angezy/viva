@@ -24,6 +24,16 @@ test("verified Stripe conflicts distinguish replay, duplicate charges and mismat
   assert.equal(stripeEventNotice({ type: "payout.failed", data: { object: { id: "po_fixture" } } }).eventType, "payment.payout_failed");
 });
 
+test("captured Stripe events with mismatched checkout identity require reconciliation", () => {
+  const checkout = { id: "checkout-1", user_key: "12", total_amount: 25, currency: "USD", payment_status: "Pending" };
+  const event = { type: "payment_intent.succeeded", data: { object: {
+    amount_received: 2500, currency: "usd", metadata: { checkout_id: "checkout-1", user_id: "12" },
+  } } };
+  assert.equal(stripePaidIssue(event, checkout, "pi_paid"), null);
+  assert.equal(stripePaidIssue(event, { ...checkout, user_key: "13" }, "pi_paid")[0], "payment.captured_without_order");
+  assert.equal(stripePaidIssue(event, { ...checkout, id: "checkout-2" }, "pi_paid")[0], "payment.captured_without_order");
+});
+
 test("CJ balance failures are grouped across orders and repeated attempts on one order deduplicate", () => {
   const at = new Date("2026-12-16T14:00:00Z");
   const create = (id) => cjFailureNotice({ code: 1604000 }, id, "submission", at);

@@ -270,16 +270,25 @@ async function start() {
     emailAutomationWorker = startCustomerEmailAutomationWorker();
     notificationWorker = startNotificationWorker();
     const catalogImageWorker = catalogImages.startCatalogImageWorker();
+    let recoveryTask = null;
+    const recoveryTimer = process.env.PAID_CHECKOUT_RECOVERY_ENABLED === "true" ? setInterval(() => {
+      if (recoveryTask) return;
+      recoveryTask = getPool().then((pool) => router.recoverPaidCheckoutOrders(pool))
+        .catch((error) => console.warn("Paid checkout recovery cycle failed", error?.code || "recovery_error"))
+        .finally(() => { recoveryTask = null; });
+    }, 60_000) : null;
+    recoveryTimer?.unref();
     let shuttingDown = false;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
+      clearInterval(recoveryTimer);
       emailAutomationWorker?.stop();
       const notificationStop = notificationWorker?.stop();
       const catalogImageStop = catalogImageWorker.stop();
       httpServer.close(async () => {
         try {
-          await Promise.all([notificationStop, catalogImageStop]);
+          await Promise.all([notificationStop, catalogImageStop, recoveryTask]);
           await closePool();
         } catch (error) {
           console.error("Backend shutdown failed while closing the database pool:", error);

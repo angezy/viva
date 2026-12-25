@@ -91,11 +91,17 @@ export default function CheckoutReturnPage() {
             {reference && <Typography variant="body2" sx={{ mb: 3, color: "var(--color-text-secondary)", wordBreak: "break-all" }}>Reference: {reference}</Typography>}
             {!isProcessing && (
               <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                <Button component={Link} href={isCanceled || isFailed ? "/checkout/payment" : "/checkout"} variant="contained" sx={{ borderRadius: 999 }}>
-                  {isCanceled ? "Return to checkout" : isFailed ? "Try payment again" : "Continue"}
-                </Button>
-                <Button component={Link} href="/cart" variant="outlined" sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 999 }}>
-                  View cart
+                {isFailed ? (
+                  <Button onClick={() => window.location.reload()} variant="contained" sx={{ borderRadius: 999 }}>
+                    Retry order verification
+                  </Button>
+                ) : (
+                  <Button component={Link} href={isCanceled ? "/checkout/payment" : "/checkout"} variant="contained" sx={{ borderRadius: 999 }}>
+                    {isCanceled ? "Return to checkout" : "Continue"}
+                  </Button>
+                )}
+                <Button component={Link} href={isFailed ? "/account/orders" : "/cart"} variant="outlined" sx={{ color: "var(--color-primary)", borderColor: "var(--color-primary)", borderRadius: 999 }}>
+                  {isFailed ? "View orders" : "View cart"}
                 </Button>
               </Stack>
             )}

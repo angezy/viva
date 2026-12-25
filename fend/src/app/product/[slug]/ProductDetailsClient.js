@@ -666,7 +666,7 @@ export default function ProductDetailsClient({ initialProduct, recommendedProduc
                               aria-pressed={active}
                               sx={{ width: { xs: 66, sm: 76 }, minHeight: 76, p: 0.55, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", gap: 0.4, border: active ? "2px solid var(--color-primary)" : "1px solid var(--color-border)", borderRadius: 2, bgcolor: "var(--color-surface)", color: "var(--color-text-primary)", cursor: "pointer", overflow: "hidden", transition: "border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease", "&:hover": { transform: "translateY(-2px)", boxShadow: "0 5px 14px rgba(43,43,43,0.12)" } }}
                             >
-                              <ProductPhoto src={variant.image || product.images[0]} variants={initialProduct.imageVariants?.[variant.image || product.images[0]]} sizes="64px" sx={{ height: 49, borderRadius: 1.2 }} />
+                              <ProductPhoto src={variant.image || product.images[0]} variants={initialProduct.imageVariants?.[variant.image || product.images[0]]} sizes="64px" style={{ height: 49, borderRadius: 16.8 }} />
                               <Typography component="span" sx={{ width: "100%", px: 0.2, fontSize: 10, fontWeight: 800, lineHeight: 1.1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                 {variant.label}
                               </Typography>

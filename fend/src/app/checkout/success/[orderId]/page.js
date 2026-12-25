@@ -32,13 +32,21 @@ export default function CheckoutSuccessOrderPage() {
   }, [orderId]);
 
   useEffect(() => {
-    if (!order || tracked.current) return;
+    if (!order?.verifiedPaid || !order.currency || tracked.current) return;
     tracked.current = true;
-    const purchase = { transaction_id: order.id, value: Number(order.total || 0), currency: "USD", items: order.items || [] };
-    if (hasConsent("analytics")) window.gtag?.("event", "purchase", purchase);
+    const purchase = { transaction_id: order.id, value: Number(order.total || 0), currency: order.currency, items: order.items || [] };
+    function trackOnce(provider, send) {
+      const key = `weluxo_purchase_${provider}_${order.id}`;
+      try { if (window.localStorage.getItem(key)) return; } catch { /* Storage may be unavailable. */ }
+      send();
+      try { window.localStorage.setItem(key, "1"); } catch { /* The current view still deduplicates. */ }
+    }
+    if (hasConsent("analytics") && typeof window.gtag === "function") {
+      trackOnce("ga", () => window.gtag("event", "purchase", purchase));
+    }
     if (hasConsent("marketing")) {
-      window.fbq?.("track", "Purchase", { value: purchase.value, currency: purchase.currency });
-      window.ttq?.track?.("CompletePayment", purchase);
+      if (typeof window.fbq === "function") trackOnce("meta", () => window.fbq("track", "Purchase", { value: purchase.value, currency: purchase.currency }, { eventID: order.id }));
+      if (typeof window.ttq?.track === "function") trackOnce("tiktok", () => window.ttq.track("CompletePayment", purchase, { event_id: order.id }));
     }
   }, [order]);
 
@@ -56,6 +64,7 @@ export default function CheckoutSuccessOrderPage() {
 
   const shipping = order?.shippingAddress || {};
   const arrival = shipping.shippingWindow || "See tracking for the latest delivery estimate";
+  const formatAmount = (amount) => new Intl.NumberFormat("en-US", { style: "currency", currency: order.currency || "USD" }).format(Number(amount || 0));
 
   return (
     <OrderOutcomeLayout type="success" eyebrow="Order confirmed" title="Thank you for your order!" description="Your order has been successfully placed. We’ll keep you updated as it moves through processing and delivery." orderId={orderId} actions={<><OutcomeButton href="/tracking">Track my order</OutcomeButton><OutcomeButton href="/shop" variant="outlined">Continue shopping</OutcomeButton></>}>
@@ -72,12 +81,12 @@ export default function CheckoutSuccessOrderPage() {
             {(order?.items || []).map((item, index) => (
               <Stack direction="row" justifyContent="space-between" key={`${item.title}-${index}`}>
                 <Typography>{item.quantity} × {item.title}</Typography>
-                <Typography>${Number(item.price || 0).toFixed(2)}</Typography>
+                <Typography>{formatAmount(item.price)}</Typography>
               </Stack>
             ))}
           </Stack>
           <Divider sx={{ borderColor: "var(--color-border)", my: 2 }} />
-          <Stack direction="row" justifyContent="space-between"><Typography sx={{ fontWeight: 900 }}>Total paid</Typography><Typography sx={{ fontWeight: 900 }}>${Number(order?.total || 0).toFixed(2)}</Typography></Stack>
+          <Stack direction="row" justifyContent="space-between"><Typography sx={{ fontWeight: 900 }}>Total paid</Typography><Typography sx={{ fontWeight: 900 }}>{formatAmount(order.total)}</Typography></Stack>
         </Box>
         <Box sx={{ p: 2.5, borderRadius: 3, bgcolor: "var(--color-surface-muted)", border: "1px solid var(--color-border)" }}>
           <Typography variant="h6" sx={{ fontWeight: 800, mb: 1 }}>Delivery information</Typography>

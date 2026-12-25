@@ -1,6 +1,6 @@
 {
   "header": {
-    "announcementShipping": "Free standard shipping on orders over $100",
+    "announcementShipping": "Shipping options and costs shown at checkout",
     "announcementSupport": "Thoughtful support within 24\u201348 hours",
     "announcementSeparator": "\u2022",
     "searchPlaceholder": "Search products, categories, and stories",
@@ -51,7 +51,7 @@
     "logoText": "Weluxo",
     "brandDescription": "Thoughtful gear and guidance for the way you move.",
     "trustItems": [
-      { "icon": "shipping", "title": "Reliable delivery", "copy": "Free standard shipping on orders over $100." },
+      { "icon": "shipping", "title": "Reliable delivery", "copy": "Shipping options and costs shown at checkout." },
       { "icon": "support", "title": "Thoughtful support", "copy": "Real help from our team within 24\u201348 hours." },
       { "icon": "secure", "title": "Secure checkout", "copy": "Protected payments and a clear order experience." }
     ],

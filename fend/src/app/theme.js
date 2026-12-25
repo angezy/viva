@@ -1,4 +1,4 @@
-import { createTheme } from "@mui/material/styles";
+import { createTheme, getContrastRatio } from "@mui/material/styles";
 import { DEFAULT_SITE_SETTINGS, getSiteFontFamily } from "./lib/siteSettings";
 
 export const DEFAULT_SITE_COLORS = {
@@ -60,8 +60,16 @@ export function getSiteColors(siteSettings = {}) {
 
 export function buildSiteColorVars(siteSettings = {}) {
   const colors = getSiteColors(siteSettings);
+  const actionTextColor = (background) =>
+    getContrastRatio(background, colors.textPrimary) >= getContrastRatio(background, colors.surface)
+      ? colors.textPrimary
+      : colors.surface;
   return Object.fromEntries(
-    Object.entries(colors).map(([key, value]) => [
+    Object.entries({
+      ...colors,
+      primaryActionText: actionTextColor(colors.primary),
+      primaryDarkActionText: actionTextColor(colors.primaryDark),
+    }).map(([key, value]) => [
       `--color-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
       value,
     ]),

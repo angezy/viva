@@ -106,7 +106,7 @@ export default function HomeProductGrid({ products, fromCatalog }) {
               actionLabel={adding ? "Adding..." : "Add to cart"}
               onAction={() => handleAddToCart(item, title, image)}
               actionDisabled={price === null || adding}
-              sx={{ maxWidth: 300 }}
+              layout="bounded"
             />
           </Grid>
         );

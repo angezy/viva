@@ -3097,13 +3097,18 @@ async function loadDurableCheckout(pool, userId, providerSessionId) {
   return normalizeResult(result)[0] || null;
 }
 
-async function markDurableCheckoutPaid(pool, checkoutId) {
-  await pool.request().input("CheckoutId", sql.UniqueIdentifier, checkoutId).query(`
+async function markDurableCheckoutPaid(pool, checkoutId, providerPaymentId) {
+  await pool.request().input("CheckoutId", sql.UniqueIdentifier, checkoutId)
+    .input("ProviderPaymentId", sql.NVarChar(255), providerPaymentId).query(`
     SET XACT_ABORT ON;
     BEGIN TRANSACTION;
     UPDATE [Commerce].[SecureCheckoutSessions]
-    SET [checkout_status] = N'Paid', [payment_status] = N'Paid', [paid_at] = COALESCE([paid_at], SYSUTCDATETIME()), [updated_at] = SYSUTCDATETIME()
-    WHERE [id] = @CheckoutId;
+    SET [checkout_status] = CASE WHEN [payment_status] = N'Paid' THEN [checkout_status] ELSE N'Paid' END,
+        [payment_status] = N'Paid', [paid_at] = COALESCE([paid_at], SYSUTCDATETIME()), [updated_at] = SYSUTCDATETIME(),
+        [provider_payment_id] = COALESCE(NULLIF(@ProviderPaymentId, N''), [provider_payment_id])
+    WHERE [id] = @CheckoutId AND [payment_status] IN (N'Pending', N'Paid') AND [checkout_status] <> N'Expired'
+      AND ([provider_payment_id] IS NULL OR [provider_payment_id] = @ProviderPaymentId);
+    IF @@ROWCOUNT <> 1 THROW 50005, 'Checkout cannot be marked paid', 1;
     UPDATE [Commerce].[InventoryReservations]
     SET [reservation_status] = N'Consumed', [updated_at] = SYSUTCDATETIME()
     WHERE [checkout_id] = @CheckoutId AND [reservation_status] = N'Active';
@@ -5747,7 +5752,16 @@ router.get("/api/orders/track/:orderId", requireCartIdentity, async (req, res) =
       console.warn("CJ tracking sync failed", error?.name || "unknown_error");
     }
     const tracking = await loadOrderTracking(pool, req.cartOwnerKey, syncedOrder);
-    res.json({ order: { ...await publicOrder(syncedOrder), tracking } });
+    const checkoutResult = await pool.request()
+      .input("OwnerKey", sql.NVarChar(128), req.cartOwnerKey)
+      .input("OrderId", sql.NVarChar(64), syncedOrder.id)
+      .query(`SELECT TOP (1) [currency], [payment_status] FROM [Commerce].[SecureCheckoutSessions]
+        WHERE [user_key] = @OwnerKey AND [order_id] = @OrderId`)
+      .catch(() => null);
+    const checkout = checkoutResult && normalizeResult(checkoutResult)[0];
+    res.json({ order: { ...await publicOrder(syncedOrder), tracking,
+      ...(checkout ? { currency: checkout.currency, verifiedPaid: checkout.payment_status === "Paid" } : {}),
+    } });
   } catch (err) {
     console.error("/api/orders/track error", err);
     res.status(500).json({ error: "Unable to track order" });
@@ -5971,8 +5985,8 @@ router.post("/api/payment/confirm", requireAuth, async (req, res) => {
 
     payment.status = "succeeded";
     payment.confirmedAt = new Date().toISOString();
-    await markDurableCheckoutPaid(checkoutPool, durable.id);
-    await recordCheckoutAttempt({
+    await markDurableCheckoutPaid(checkoutPool, durable.id, String(session.payment_intent || ""));
+    if (!durable.order_id) await recordCheckoutAttempt({
       attemptId: payment.id,
       paymentId: payment.id,
       userId,
@@ -5994,31 +6008,19 @@ router.post("/api/payment/confirm", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/api/orders/create", requireAuth, async (req, res) => {
-  const userId = String(req.user.id);
-  const paymentId = String(req.body?.paymentId || "");
+async function createPaidCheckoutOrder(userId, paymentId, input = {}) {
+  const outcome = (status, body) => ({ status, body });
   let checkoutPool;
   let durable;
   let cart;
   try {
     checkoutPool = await getPool();
     durable = await loadDurableCheckout(checkoutPool, userId, paymentId);
-    if (!durable) return res.status(404).json({ error: "Checkout session was not found" });
+    if (!durable) return outcome(404, { error: "Checkout session was not found" });
     if (durable.order_id) {
       const existingOrder = await loadOrderById(checkoutPool, userId, durable.order_id);
-      if (!existingOrder) return res.status(409).json({ error: "Checkout already has an order" });
+      if (!existingOrder) return outcome(409, { error: "Checkout already has an order" });
 
-      let fulfilledOrder = existingOrder;
-      if (cjFulfillmentEnabled()) {
-        try {
-          const result = await submitCjOrderForFulfillment(checkoutPool, userId, existingOrder);
-          fulfilledOrder = result.order;
-        } catch (error) {
-          console.error("CJ fulfillment retry failed", cjSubmissionFailureMessage(error));
-          await markCjFulfillmentFailed(checkoutPool, userId, existingOrder.id, error).catch(() => {});
-          await notifyOwnerCjFailure(existingOrder, error, "CJ fulfillment retry");
-        }
-      }
       const existingAddress = existingOrder.shippingAddress || {};
       await queueJourneyEvent({
         pool: checkoutPool,
@@ -6030,14 +6032,14 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
         orderId: existingOrder.id,
       }).catch((error) => console.warn("Unable to schedule order confirmation email:", error?.message || error));
       void runCustomerEmailAutomationOnce({ pool: checkoutPool }).catch((error) => console.warn("Unable to deliver order confirmation email:", error?.message || error));
-      return res.json({ ok: true, order: await publicOrder(fulfilledOrder), idempotent: true });
+      return outcome(200, { ok: true, order: await publicOrder({ ...existingOrder, currency: durable.currency }), idempotent: true });
     }
-    if (durable.payment_status !== "Paid") return res.status(402).json({ error: "Payment webhook confirmation is required before creating the order" });
+    if (durable.payment_status !== "Paid") return outcome(402, { error: "Payment webhook confirmation is required before creating the order" });
     cart = JSON.parse(durable.cart_json);
     if (!Array.isArray(cart) || !cart.length) throw new Error("Durable checkout cart is invalid");
   } catch (error) {
     console.error("/api/orders/create durable checkout error", error);
-    return res.status(503).json({ error: "Checkout is temporarily unavailable" });
+    return outcome(503, { error: "Checkout is temporarily unavailable" });
   }
 
   const payment = {
@@ -6054,16 +6056,16 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
     shippingMethod: durable.shipping_method,
     customerEmail: durable.customer_email,
   };
-  if (req.body?.shippingMethod && !matchesShippingService(
-    payment.shippingMethod, normalizeShippingServiceName(req.body.shippingMethod)
+  if (input.shippingMethod && !matchesShippingService(
+    payment.shippingMethod, normalizeShippingServiceName(input.shippingMethod)
   )) {
-    return res.status(409).json({ error: "Shipping method does not match the paid checkout" });
+    return outcome(409, { error: "Shipping method does not match the paid checkout" });
   }
 
   const persistedCheckoutDetails = parseCheckoutDetails(durable.checkout_details_json);
   const persistedInformation = persistedCheckoutDetails?.information || persistedCheckoutDetails?.customer || {};
   const persistedShipping = persistedCheckoutDetails?.shipping || persistedCheckoutDetails?.shippingAddress || {};
-  const inputShipping = req.body?.shippingAddress && typeof req.body.shippingAddress === "object" ? req.body.shippingAddress : {};
+  const inputShipping = input.shippingAddress && typeof input.shippingAddress === "object" ? input.shippingAddress : {};
   const shippingAddress = {
     fullName: String(persistedShipping.fullName || inputShipping.fullName || "").trim(),
     email: String(durable.customer_email || persistedInformation.email || inputShipping.email || "").trim(),
@@ -6084,7 +6086,7 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
     .some((field) => !shippingAddress[field]);
   if (missingShipping) {
     await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "order_failed", paymentError: "Incomplete shipping and customer information" });
-    return res.status(400).json({ error: "Complete shipping and customer information before creating the order" });
+    return outcome(400, { error: "Complete shipping and customer information before creating the order" });
   }
 
   const subtotal = roundCurrency(cart.reduce((sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 0), 0));
@@ -6093,14 +6095,15 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
   const expectedTotal = Math.max(0, subtotal + shipping - discountAmount);
   if (Math.round(Number(payment.amount || 0) * 100) !== Math.round(expectedTotal * 100)) {
     await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "order_failed", paymentError: "Payment amount does not match the current cart" });
-    return res.status(409).json({ error: "Payment amount does not match the current cart" });
+    return outcome(409, { error: "Payment amount does not match the current cart" });
   }
   if (!(await claimDurableCheckoutForOrder(checkoutPool, durable.id))) {
-    return res.status(409).json({ error: "Order creation is already in progress for this checkout" });
+    return outcome(409, { error: "Order creation is already in progress for this checkout" });
   }
   const order = {
     id: `WLX-${String(durable.id).replace(/-/g, "").slice(0, 24).toUpperCase()}`,
     status: "Processing",
+    currency: payment.currency,
     total: expectedTotal,
     subtotal,
     discountAmount,
@@ -6123,6 +6126,7 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
     paymentStatus: "paid",
   };
 
+  let orderSaved = false;
   try {
     const pool = checkoutPool || await getPool();
     let coupon = null;
@@ -6132,12 +6136,12 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
       if (!coupon) {
         await releaseDurableOrderClaim(pool, durable.id);
         await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: couponCustomerEmail, status: "order_failed", paymentError: "Unable to verify coupon redemption" });
-        return res.status(409).json({ error: "Unable to verify coupon redemption" });
+        return outcome(409, { error: "Unable to verify coupon redemption" });
       }
       if (await hasCouponBeenRedeemed(pool, coupon, { userId, customerEmail: couponCustomerEmail })) {
         await releaseDurableOrderClaim(pool, durable.id);
         await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: couponCustomerEmail, status: "order_failed", paymentError: "Coupon has already been used by this customer" });
-        return res.status(409).json({ error: "That promo code has already been used by this customer" });
+        return outcome(409, { error: "That promo code has already been used by this customer" });
       }
     }
 
@@ -6149,10 +6153,13 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
       await releaseDurableOrderClaim(pool, durable.id);
       await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "order_failed", paymentError: "Unable to save order" });
       if (saved?.couponAlreadyUsed) {
-        return res.status(409).json({ error: "That promo code has already been used by this customer" });
+        return outcome(409, { error: "That promo code has already been used by this customer" });
       }
-      return res.status(500).json({ error: "Unable to save order" });
+      return outcome(500, { error: "Unable to save order" });
     }
+    orderSaved = true;
+    // Keep the claim after persistence if a later operation fails. A staff
+    // reconciliation is safer than resubmitting an ambiguous fulfillment.
     let fulfilledOrder = order;
     let fulfillment = { enabled: cjFulfillmentEnabled(), submitted: false };
     if (cjFulfillmentEnabled()) {
@@ -6168,7 +6175,9 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
       }
     }
 
-    await saveCanonicalOrderSnapshot(pool, userId, fulfilledOrder);
+    if (!await saveCanonicalOrderSnapshot(pool, userId, fulfilledOrder)) {
+      throw new Error("Unable to save canonical order snapshot");
+    }
     await finishDurableCheckoutOrder(pool, durable.id, order.id);
     await queueJourneyEvent({
       pool,
@@ -6183,16 +6192,55 @@ router.post("/api/orders/create", requireAuth, async (req, res) => {
     void runCustomerEmailAutomationOnce({ pool }).catch((error) => console.warn("Unable to deliver order confirmation email:", error?.message || error));
     void notifyOwnerOrderPaid(pool, fulfilledOrder, payment, fulfillment);
     payment.status = "consumed";
-    await mutateCartState(pool, userId, (state) => ({ ...state, cart: [], coupon: null }));
+    await mutateCartState(pool, userId, (state) => {
+      const identity = (item) => JSON.stringify([String(item.productId), String(item.variantId || item.sku || ""), Number(item.quantity)]);
+      const purchasedItems = cart.map(identity).sort();
+      const sameCart = state.cart.length === cart.length
+        && state.cart.map(identity).sort().every((key, index) => key === purchasedItems[index])
+        && normalizeCouponCode(state.coupon?.code || "") === normalizeCouponCode(payment.couponCode || "");
+      return sameCart ? { ...state, cart: [], coupon: null } : state;
+    });
     await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "completed" });
-    res.json({ ok: true, order: await publicOrder(fulfilledOrder) });
+    return outcome(200, { ok: true, order: await publicOrder(fulfilledOrder) });
   } catch (err) {
     console.error("/api/orders/create error", err);
-    await releaseDurableOrderClaim(checkoutPool, durable.id).catch(() => {});
+    if (!orderSaved) await releaseDurableOrderClaim(checkoutPool, durable.id).catch(() => {});
     await recordCheckoutAttempt({ attemptId: payment.id, paymentId: payment.id, userId, cartId: userId, customerEmail: shippingAddress.email || payment.customerEmail, status: "order_failed", paymentError: err.message || "Unable to create order" });
-    res.status(500).json({ error: "Unable to create order" });
+    return outcome(500, { error: "Unable to create order" });
   }
+}
+
+router.post("/api/orders/create", requireAuth, async (req, res) => {
+  const result = await createPaidCheckoutOrder(String(req.user.id), String(req.body?.paymentId || ""), req.body || {});
+  return res.status(result.status).json(result.body);
 });
+
+async function recoverPaidCheckoutOrders(pool) {
+  const result = await pool.request().query(`
+    SELECT TOP (20) [user_key], [provider_session_id]
+    FROM [Commerce].[SecureCheckoutSessions]
+    WHERE [payment_status] = N'Paid' AND [checkout_status] = N'Paid'
+      AND [order_id] IS NULL AND [provider_session_id] IS NOT NULL
+      AND TRY_CONVERT(INT, [user_key]) IS NOT NULL
+      AND [paid_at] >= DATEADD(DAY, -14, SYSUTCDATETIME())
+      AND [paid_at] <= DATEADD(MINUTE, -2, SYSUTCDATETIME())
+    ORDER BY [updated_at], [id];
+  `);
+  for (const checkout of normalizeResult(result)) {
+    try {
+      const outcome = await createPaidCheckoutOrder(String(checkout.user_key), String(checkout.provider_session_id));
+      if (outcome.status >= 400) {
+        // Rotate exceptions behind other candidates while leaving them visible to monitoring.
+        await pool.request().input("PaymentId", sql.NVarChar(255), checkout.provider_session_id).query(`
+          UPDATE [Commerce].[SecureCheckoutSessions] SET [updated_at] = SYSUTCDATETIME()
+          WHERE [provider_session_id] = @PaymentId AND [checkout_status] = N'Paid' AND [order_id] IS NULL;
+        `);
+      }
+    } catch (error) {
+      console.warn("Paid checkout recovery failed", error?.code || "order_recovery_error");
+    }
+  }
+}
 
 router.post("/api/orders/checkout", async (_req, res) => {
   return res.status(410).json({ error: "Legacy checkout is disabled. Use the secure /checkout/payment flow." });
@@ -8211,4 +8259,5 @@ router.get("/api/product/:productId", async (req, res) => {
   }
 });
 
+router.recoverPaidCheckoutOrders = recoverPaidCheckoutOrders;
 module.exports = router;

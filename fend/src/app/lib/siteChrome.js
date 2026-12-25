@@ -2,7 +2,7 @@ const DEFAULT_STORE_NAME = process.env.NEXT_PUBLIC_STORE_NAME || "Your Store";
 
 export const DEFAULT_SITE_CHROME = {
   header: {
-    announcementShipping: "Free standard shipping on orders over $100",
+    announcementShipping: "Shipping options and costs shown at checkout",
     announcementSupport: "Thoughtful support within 24\u201348 hours",
     announcementSeparator: "\u2022",
     searchPlaceholder: "Search products, categories, and stories",
@@ -53,7 +53,7 @@ export const DEFAULT_SITE_CHROME = {
     logoText: DEFAULT_STORE_NAME,
     brandDescription: "Thoughtful gear and guidance for the way you move.",
     trustItems: [
-      { icon: "shipping", title: "Reliable delivery", copy: "Free standard shipping on orders over $100." },
+      { icon: "shipping", title: "Reliable delivery", copy: "Shipping options and costs shown at checkout." },
       { icon: "support", title: "Thoughtful support", copy: "Real help from our team within 24\u201348 hours." },
       { icon: "secure", title: "Secure checkout", copy: "Protected payments and a clear order experience." },
     ],

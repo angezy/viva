@@ -2,6 +2,12 @@
 
 Record a single dated entry for each completed, meaningful behavior, architecture, or workflow change. Include compatibility or migration implications when applicable and link to the relevant knowledge. Use Git for file-level detail.
 
+## 2026-12-25
+
+- [Launch readiness] Added opt-in paid checkout recovery, preserved active order claims across repeated confirmations, made the return retry safe, used verified order currency for purchase tracking, and qualified general shipping and return promises. See [commerce](commerce.md#storefront-and-checkout) and [launch follow-up](launch-readiness-plan.md#december-25-checkout-follow-up).
+
+- [Storefront performance] Avoided redundant theme publishing at hydration, moved shared card and photo presentation to native controls and CSS, prepared cart shipping country labels server-side, and loaded the chat panel when opened. [Follow-up performance audit](storefront-performance.md#december-25-runtime-follow-up).
+
 ## 2026-12-18
 
 - [Storefront] Return `200` with an empty user for signed-out storefront session checks. See [identity and access](architecture.md#identity-and-access).

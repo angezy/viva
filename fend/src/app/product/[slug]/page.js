@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { notFound, permanentRedirect } from "next/navigation";
-import { Country } from "country-state-city";
+import { shippingCountryOptions } from "../../lib/shippingCountriesServer";
 import ProductDetailsClient from "./ProductDetailsClient";
 import { getSiteSettingsServer, siteUrlFor } from "../../lib/siteSettingsServer";
 import {
@@ -13,9 +13,6 @@ import {
 
 const loadProduct = cache(fetchProductDetail);
 const loadSite = cache(getSiteSettingsServer);
-const countryOptions = Country.getAllCountries()
-  .map(({ isoCode, name }) => ({ code: isoCode, label: name }))
-  .sort((a, b) => a.label.localeCompare(b.label));
 
 async function loadPageData(params) {
   const { slug: requestedSlug } = await params;
@@ -52,7 +49,7 @@ export default async function ProductPage({ params }) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeProductJsonLd(buildProductJsonLd(product, presentation, canonical)) }}
       />
-      <ProductDetailsClient key={presentation.slug} initialProduct={product} recommendedProducts={product.relatedProducts} countryOptions={countryOptions} />
+      <ProductDetailsClient key={presentation.slug} initialProduct={product} recommendedProducts={product.relatedProducts} countryOptions={shippingCountryOptions} />
     </>
   );
 }

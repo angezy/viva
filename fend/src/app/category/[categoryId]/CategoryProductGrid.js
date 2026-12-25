@@ -24,7 +24,7 @@ export default function CategoryProductGrid({ products = [], categoryName = "" }
     <Box component="section" aria-labelledby="category-products-title">
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: { xs: "stretch", sm: "center" }, gap: 2, mb: 3, flexDirection: { xs: "column", sm: "row" } }}>
         <Box>
-          <Typography id="category-products-title" variant="h5" sx={{ fontWeight: 800 }}>
+          <Typography id="category-products-title" component="h2" variant="h5" sx={{ fontWeight: 800 }}>
             Browse {categoryName} products
           </Typography>
           <Typography sx={{ color: "var(--color-text-secondary)", mt: 0.5 }}>
@@ -58,6 +58,7 @@ export default function CategoryProductGrid({ products = [], categoryName = "" }
                 href={`/product/${product.slug}`}
                 image={product.image}
                 variants={product.imageVariants}
+                sizes="(min-width: 1200px) 368px, (min-width: 900px) 33vw, (min-width: 600px) 50vw, calc(100vw - 32px)"
                 eager={index === 0}
                 alt={product.alt}
                 title={product.title}

@@ -37,6 +37,19 @@ test("payment and order creation require a customer session while carts support 
   assert.match(home, /router\.get\("\/api\/cart", requireCartIdentity,/);
 });
 
+test("paid recovery shares order claims and repeated confirmations preserve checkout state", () => {
+  const home = read("bend/routes/homeroute.js");
+  const webhook = read("bend/routes/stripeWebhookRoute.js");
+  const server = read("bend/server.js");
+  assert.match(home, /CASE WHEN \[payment_status\] = N'Paid' THEN \[checkout_status\] ELSE N'Paid' END/);
+  assert.match(webhook, /CASE WHEN \[payment_status\] = N'Paid' OR \[order_id\] IS NOT NULL THEN \[checkout_status\] ELSE N'Paid' END/);
+  assert.match(home, /claimDurableCheckoutForOrder\(checkoutPool, durable.id\)/);
+  const recovery = home.split("async function recoverPaidCheckoutOrders(pool)")[1].split("router.post(")[0];
+  assert.match(recovery, /\[payment_status\] = N'Paid' AND \[checkout_status\] = N'Paid'/);
+  assert.match(recovery, /createPaidCheckoutOrder\(String\(checkout.user_key\), String\(checkout.provider_session_id\)\)/);
+  assert.match(server, /PAID_CHECKOUT_RECOVERY_ENABLED === "true"/);
+});
+
 test("cart addition resolves an active catalog variant within the requested product", () => {
   const addToCart = read("bend/routes/homeroute.js")
     .split('router.post(["/api/cart", "/api/cart/items"], requireCartIdentity,')[1]

@@ -1,7 +1,7 @@
 "use client";
 
 import { CssBaseline, ThemeProvider } from "@mui/material";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { buildSiteColorVars, buildSiteFontVars, createSiteTheme } from "../theme";
 import { getSiteCustomFontFace, normalizeSiteSettings } from "../lib/siteSettings";
 
@@ -13,6 +13,7 @@ export function useSiteSettings() {
 
 export default function SiteThemeProvider({ children, siteSettings }) {
   const [currentSettings, setCurrentSettings] = useState(() => normalizeSiteSettings(siteSettings));
+  const lastPublishedSettings = useRef(siteSettings);
   const theme = useMemo(() => createSiteTheme(currentSettings), [currentSettings]);
   const customFontFace = useMemo(() => getSiteCustomFontFace(currentSettings), [currentSettings]);
   const siteVars = useMemo(() => ({
@@ -21,11 +22,24 @@ export default function SiteThemeProvider({ children, siteSettings }) {
   }), [currentSettings]);
 
   useEffect(() => {
-    queueMicrotask(() => setCurrentSettings(normalizeSiteSettings(siteSettings)));
+    if (lastPublishedSettings.current === siteSettings) return;
+    const nextSettings = normalizeSiteSettings(siteSettings);
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      lastPublishedSettings.current = siteSettings;
+      setCurrentSettings((previous) =>
+        JSON.stringify(previous) === JSON.stringify(nextSettings) ? previous : nextSettings
+      );
+    });
+    return () => { active = false; };
   }, [siteSettings]);
 
   useEffect(() => {
-    const applySettings = (value) => setCurrentSettings((previous) => normalizeSiteSettings({ ...previous, ...value }));
+    const applySettings = (value) => setCurrentSettings((previous) => {
+      const nextSettings = normalizeSiteSettings({ ...previous, ...value });
+      return JSON.stringify(previous) === JSON.stringify(nextSettings) ? previous : nextSettings;
+    });
     const handleSettingsUpdated = (event) => applySettings(event.detail || {});
 
     window.addEventListener("site-settings-updated", handleSettingsUpdated);
@@ -33,7 +47,9 @@ export default function SiteThemeProvider({ children, siteSettings }) {
   }, []);
 
   useEffect(() => {
-    Object.entries(siteVars).forEach(([name, value]) => document.body.style.setProperty(name, value));
+    Object.entries(siteVars).forEach(([name, value]) => {
+      if (document.body.style.getPropertyValue(name) !== value) document.body.style.setProperty(name, value);
+    });
   }, [siteVars]);
 
   useEffect(() => {
@@ -47,7 +63,7 @@ export default function SiteThemeProvider({ children, siteSettings }) {
       style.setAttribute("data-site-custom-font", "true");
       document.head.appendChild(style);
     }
-    style.textContent = customFontFace;
+    if (style.textContent !== customFontFace) style.textContent = customFontFace;
     return undefined;
   }, [customFontFace]);
 

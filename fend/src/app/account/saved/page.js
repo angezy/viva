@@ -158,7 +158,7 @@ export default function SavedProductsPage() {
                   actionLabel={busy ? "Updating..." : outOfStock ? "Out of stock" : "Move to cart"}
                   onAction={() => handleMoveToCart(item)}
                   actionDisabled={busy || outOfStock}
-                  sx={{ maxWidth: 300, justifySelf: "center" }}
+                  layout="saved"
                 >
                   <Button
                     type="button"

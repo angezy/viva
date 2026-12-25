@@ -59,7 +59,7 @@ async function reviewCapturedOrders(pool, settings, now) {
     `);
   await emitRows(pool, recordset, ({ id }) => ({
     eventType: "payment.captured_without_order", title: "Paid checkout has no order",
-    message: "A confirmed payment is still missing a completed storefront order. Reconcile the checkout before taking payment action.",
+    message: `Checkout ${id} has a confirmed payment and is still missing a completed storefront order. Reconcile the checkout before taking payment action.`,
     path: "/dashboard/finance", eventKey: `capture-no-order:${id}`, groupingKey: `capture-no-order:${id}`,
   }));
 }

@@ -47,7 +47,8 @@ export default function ResumeShoppingSection({ products = [] }) {
               image={product.image}
               title={product.title || product.name || product.Name || "Untitled product"}
               price={Number(product.price) > 0 ? `$${Number(product.price).toFixed(2)}` : null}
-              sx={{ minWidth: { xs: 190, sm: 220 }, maxWidth: 250, flex: "1 0 0" }}
+              layout="recent"
+              sizes="250px"
             />
           ))}
         </Stack>

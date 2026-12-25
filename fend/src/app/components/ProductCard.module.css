@@ -12,6 +12,42 @@
   color: var(--color-surface);
 }
 
+.bounded,
+.shop,
+.saved {
+  max-width: 300px;
+}
+
+.shop {
+  margin-inline: auto;
+}
+
+.saved {
+  justify-self: center;
+}
+
+.trending {
+  flex: 0 0 260px;
+}
+
+.recent {
+  flex: 1 0 0;
+  min-width: 190px;
+  max-width: 250px;
+}
+
+@media (min-width: 600px) {
+  .recent {
+    min-width: 220px;
+  }
+}
+
+@media (min-width: 900px) {
+  .shop {
+    margin-inline: 0;
+  }
+}
+
 .photo,
 .photo::after,
 .link::after {
@@ -21,6 +57,13 @@
 
 .photo {
   z-index: -1;
+}
+
+.photo .cover {
+  object-fit: cover;
+  object-position: center 35%;
+  background-color: var(--color-text-primary);
+  color: var(--color-surface);
 }
 
 .photo::after {
@@ -93,4 +136,51 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 0.5rem;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 4px 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-primary);
+  color: var(--color-primary-action-text);
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+button.action {
+  min-width: 64px;
+  cursor: pointer;
+}
+
+.action:not(:disabled):hover,
+.card:has(.link:hover) .linkAction {
+  background: var(--color-primary-dark);
+  color: var(--color-primary-dark-action-text);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--color-surface);
+  outline-offset: 3px;
+}
+
+.action:disabled {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action {
+    transition: none;
+  }
 }

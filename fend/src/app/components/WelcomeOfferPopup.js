@@ -125,7 +125,7 @@ export default function WelcomeOfferPopup() {
             position: "absolute",
             top: 12,
             right: 12,
-            zIndex: 1,
+            zIndex: 2,
             color: "#ffffff",
             bgcolor: "rgba(255,255,255,0.12)",
             "&:hover": { bgcolor: "rgba(255,255,255,0.2)" },

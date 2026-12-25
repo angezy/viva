@@ -78,7 +78,8 @@ function ShopProductCard({ product, trending = false, onAdd, adding = false }) {
       actionLabel={adding ? "Adding..." : "Add to cart"}
       onAction={() => onAdd(product, product.img)}
       actionDisabled={adding || price === null}
-      sx={trending ? { flex: "0 0 260px" } : { maxWidth: 300, mx: { xs: "auto", md: 0 } }}
+      layout={trending ? "trending" : "shop"}
+      sizes={trending ? "260px" : undefined}
     />
   );
 }

@@ -69,7 +69,7 @@ export default function ModelColorPicker({ groups, selectedVariantId, onSelect }
                     "&[aria-disabled='true']": { opacity: 0.45, cursor: "default", borderColor: "var(--color-border)" },
                   }}
                 >
-                  {photo ? <ProductPhoto src={photo} sx={{ borderRadius: 0.5 }} /> : name}
+                  {photo ? <ProductPhoto src={photo} style={{ borderRadius: 7 }} /> : name}
                 </Button>
               </Tooltip>
             );

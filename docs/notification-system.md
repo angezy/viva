@@ -62,16 +62,16 @@ The local verification run passed 35 focused tests, scoped dashboard ESLint, and
 | Priority | Event | Status | Trigger or dependency |
 | --- | --- | --- | --- |
 | P0 | `payment.gateway_unavailable` | Implemented but requires external configuration | Observed Stripe session creation failure or checkout dependency error. Requires configured checkout provider. |
-| P0 | `payment.captured_without_order` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
+| P0 | `payment.captured_without_order` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
 | P0 | `payment.duplicate_charge` | Implemented and tested | Signed Stripe capture validation. Local conflict classification fixtures. |
 | P0 | `payment.amount_mismatch` | Implemented and tested | Signed Stripe capture validation. Local conflict classification fixtures. |
-| P0 | `payment.failure_spike` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
+| P0 | `payment.failure_spike` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
 | P0 | `payment.webhook_permanently_failed` | Blocked by missing integration | Requires verified provider end-of-retries telemetry. A local webhook error alone does not prove retries are exhausted. |
-| P0 | `payment.account_restricted` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
+| P0 | `payment.account_restricted` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
 | P0 | `payment.payout_failed` | Implemented and tested | Signed payout event classifier. Local fixture and signed provider event configuration for deployment. |
-| P0 | `payment.refund_failed` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
-| P0 | `payment.chargeback_opened` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
-| P0 | `payment.dispute_deadline_approaching` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
+| P0 | `payment.refund_failed` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
+| P0 | `payment.chargeback_opened` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
+| P0 | `payment.dispute_deadline_approaching` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
 | P0 | `order.paid_but_not_submitted_to_supplier` | Implemented but requires external configuration | Live CJ response, status transition, or durable fulfillment and tracking record. Requires existing live CJ integration, sandbox or fixture verification before rollout. |
 | P0 | `order.fulfillment_failed` | Pending implementation | A production producer and verification are pending. |
 | P0 | `order.suspicious_activity` | Pending implementation | A production producer and verification are pending. |
@@ -153,8 +153,8 @@ The local verification run passed 35 focused tests, scoped dashboard ESLint, and
 | P2 | `order.shipped` | Implemented but requires external configuration | Live CJ response, status transition, or durable fulfillment and tracking record. Requires existing live CJ integration, sandbox or fixture verification before rollout. |
 | P2 | `order.delivered` | Implemented but requires external configuration | Live CJ response, status transition, or durable fulfillment and tracking record. Requires existing live CJ integration, sandbox or fixture verification before rollout. |
 | P2 | `payment.successful` | Pending implementation | Paid checkout creation and successful payment already use the shared paid-order notification. Independent opt-in variants are pending. |
-| P2 | `payment.refund_completed` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
-| P2 | `finance.payout_received` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. Requires configured Stripe events and SQL worker validation. |
+| P2 | `payment.refund_completed` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
+| P2 | `finance.payout_received` | Implemented but requires external configuration | Stripe signed webhook or recorded checkout history. The scheduled exception includes the checkout reference for reconciliation. Requires configured Stripe events and SQL worker validation. |
 | P2 | `customer.registered` | Implemented but requires external configuration | Support, registered-account, or moderated-review write. Requires inbox migration and sandbox workflow verification. |
 | P2 | `customer.returning_purchase` | Pending implementation | A production producer and verification are pending. |
 | P2 | `customer.new_review` | Implemented but requires external configuration | Support, registered-account, or moderated-review write. Requires inbox migration and sandbox workflow verification. |
